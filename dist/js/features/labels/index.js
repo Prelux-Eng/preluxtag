@@ -42,6 +42,8 @@ const $ = (id) => document.getElementById(id);
     }
     const getQuantity = () => Math.max(1,Math.min(100,Number.parseInt(fields.quantity.value,10)||1));
     const normalizeBase = (value) => String(value||'').trim().toUpperCase().replace(/\s+/g,'-');
+    const filenameToken = (value) => String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9_-]+/gi,'_').replace(/^_+|_+$/g,'');
+    const generatedLabelFilename = (record) => `PRELUX_${[record?.order_number,record?.piece_name,record?.unit_sequence?`UNIDADE-${record.unit_sequence}`:'',`V${Number(record?.version_number)||1}`].filter(Boolean).map(filenameToken).filter(Boolean).join('_')||'ETIQUETA'}.png`;
     const labelId = (index=1) => { if(activeGenerated)return activeGenerated.label_code;const base=normalizeBase(fields.id.value); return base ? `${base}-${String(index).padStart(3,'0')}` : '—'; };
     const recordBase = (r) => normalizeBase(r.baseId || String(r.id||'').replace(/-\d{3}$/,''));
     const recordQuantity = (r) => Math.max(1,Math.min(100,Number.parseInt(r.quantity,10)||1));
@@ -54,7 +56,7 @@ const $ = (id) => document.getElementById(id);
     // Renderiza a etiqueta no canvas usando o modelo PNG e os campos preenchidos.
     function drawLabel(idOverride=null, record=null){
       if(!template.complete||!template.naturalWidth||!brandLogo.complete||!brandLogo.naturalWidth)return;
-      const id=idOverride || (fields.id.value.trim()?labelId(previewIndex):'—'); const client=(record?.client_name || fields.client.value).trim()||'—'; const notes=(record?.observations ?? fields.notes.value).trim().slice(0,500);
+      const generatedPiece=record||activeGenerated; const generatedIdentity=generatedPiece?.piece_name?[generatedPiece.piece_name,generatedPiece.piece_dimensions].filter(Boolean).join(' · '):''; const id=generatedIdentity||idOverride||(fields.id.value.trim()?labelId(previewIndex):'—'); const client=(record?.client_name || fields.client.value).trim()||'—'; const notes=(record?.observations ?? fields.notes.value).trim().slice(0,500);
       ctx.clearRect(0,0,1536,1024);
       ctx.drawImage(template,0,0,1536,1024);
       // A marca tem fundo transparente; o papel branco permanece no modelo da etiqueta.
@@ -86,11 +88,11 @@ const $ = (id) => document.getElementById(id);
         rows.sort((a,b)=>a.label_code.localeCompare(b.label_code,'pt-BR'));
         const order=escapeHtml(rows[0].order_number);
         return `<tr class="generated-order-row"><td colspan="4"><strong>${order}</strong> · ${rows.length} etiqueta${rows.length===1?'':'s'} <span class="row-actions"><button class="icon-btn" type="button" data-generated-action="zip-order" data-order-id="${escapeHtml(orderId)}">Baixar pedido (ZIP)</button><button class="icon-btn" type="button" data-generated-action="print-order" data-order-id="${escapeHtml(orderId)}">Imprimir pedido</button></span></td></tr>`+
-          rows.map(label=>`<tr><td><strong>${escapeHtml(label.label_code)}</strong><span class="muted">${order} · v${Number(label.version_number)||1}</span></td><td>${escapeHtml(label.piece_code)} · ${escapeHtml(label.piece_name)}</td><td>${escapeHtml(label.client_name)}</td><td><div class="row-actions"><button class="icon-btn" type="button" data-generated-action="preview" data-label-id="${escapeHtml(label.production_order_id)}">Prévia</button><button class="icon-btn" type="button" data-generated-action="png" data-label-id="${escapeHtml(label.production_order_id)}">PNG</button></div></td></tr>`).join('');
+          rows.map(label=>`<tr><td><strong>${order}</strong><span class="muted">Unidade ${Number(label.unit_sequence)||"—"} · versão ${Number(label.version_number)||1}</span></td><td>${escapeHtml(label.piece_name)}<span class="muted">${escapeHtml(label.piece_dimensions || "")}</span></td><td>${escapeHtml(label.client_name)}</td><td><div class="row-actions"><button class="icon-btn" type="button" data-generated-action="preview" data-label-id="${escapeHtml(label.production_order_id)}">Prévia</button><button class="icon-btn" type="button" data-generated-action="png" data-label-id="${escapeHtml(label.production_order_id)}">PNG</button></div></td></tr>`).join('');
       }).join(''):`<tr><td colspan="4" class="empty">${generatedOrderId?'Nenhuma etiqueta deste pedido.':'As etiquetas são geradas quando o pedido é aprovado e a produção começa.'}</td></tr>`;
     }
     function loadGeneratedLabel(label){
-      activeGenerated=label;editingKey=null;fields.id.value=label.label_code;fields.quantity.value=1;
+      activeGenerated=label;editingKey=null;fields.id.value=label.piece_name||label.label_code;fields.quantity.value=1;
       fields.client.value=label.client_name;fields.notes.value=label.observations||'';
       setGeneratedMode(true);previewIndex=1;updateNotesCounter();updatePreview();
       $('editorCard').scrollIntoView({behavior:'smooth',block:'start'});
@@ -116,7 +118,7 @@ const $ = (id) => document.getElementById(id);
       const label=generatedLabels.find(row=>row.production_order_id===button.dataset.labelId);
       const orderRows=generatedLabels.filter(row=>row.order_id===button.dataset.orderId);
       if(action==='preview'&&label){loadGeneratedLabel(label);return;}
-      if(action==='png'&&label){loadGeneratedLabel(label);exportPng(label.label_code,1,label);return;}
+      if(action==='png'&&label){loadGeneratedLabel(label);exportPng(label.piece_name,1,label);return;}
       if(!orderRows.length)return;
       if(action==='print-order'){openPrintModal(orderRows);return;}
       if(action==='zip-order'){
@@ -129,7 +131,7 @@ const $ = (id) => document.getElementById(id);
     function findRecord(k){return getRecords().find(x=>recordKey(x)===k)}
     function loadRecord(k){ const r=findRecord(k);if(!r)return;activeGenerated=null;setGeneratedMode(false);fields.id.value=recordBase(r);fields.quantity.value=recordQuantity(r);fields.client.value=r.client||'';fields.notes.value=(r.notes||'').slice(0,500);updateNotesCounter();editingKey=recordKey(r);$('saveBtn').textContent='Atualizar peça';previewIndex=1;updatePreview();window.scrollTo({top:0,behavior:'smooth'}); }
     // Gera e baixa uma etiqueta PNG individual.
-    async function exportPng(recordName,index=previewIndex,generatedRecord=null){try{await ensureTemplate();previewIndex=Math.max(1,Math.min(getQuantity(),index));drawLabel(labelId(previewIndex));const png=canvas.toDataURL('image/png');if(generatedRecord)await recordGeneratedLabelPrints([generatedRecord]);const link=document.createElement('a');link.download=`PRELUX_${(recordName||labelId(previewIndex)||'etiqueta').replace(/[^a-z0-9_-]+/gi,'_')}.png`;link.href=png;link.click();drawLabel();showToast('Etiqueta PNG baixada.');}catch(error){showToast(error.message||'Não foi possível carregar o modelo da etiqueta.');}}
+    async function exportPng(recordName,index=previewIndex,generatedRecord=null){try{await ensureTemplate();previewIndex=Math.max(1,Math.min(getQuantity(),index));drawLabel(labelId(previewIndex),generatedRecord);const png=canvas.toDataURL('image/png');if(generatedRecord)await recordGeneratedLabelPrints([generatedRecord]);const link=document.createElement('a');link.download=generatedRecord?generatedLabelFilename(generatedRecord):`PRELUX_${filenameToken(recordName||labelId(previewIndex)||'etiqueta')}.png`;link.href=png;link.click();drawLabel();showToast('Etiqueta PNG baixada.');}catch(error){showToast(error.message||'Não foi possível carregar o modelo da etiqueta.');}}
     function concatBytes(parts){const total=parts.reduce((n,p)=>n+p.length,0);const out=new Uint8Array(total);let offset=0;for(const p of parts){out.set(p,offset);offset+=p.length}return out}
     // Rotinas para montar um arquivo ZIP sem dependências externas.
     const crcTable=(()=>{const t=[];for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=(c&1)?0xedb88320^(c>>>1):c>>>1;t[n]=c>>>0}return t})();
@@ -141,7 +143,7 @@ const $ = (id) => document.getElementById(id);
         :Array.from({length:getQuantity()},(_,index)=>({id:labelId(index+1),record:null}));
       const files=[];
       for(const entry of entries){
-        const filename=`PRELUX_${entry.id.replace(/[^a-z0-9_-]+/gi,'_')}.png`;
+        const filename=entry.record?generatedLabelFilename(entry.record):`PRELUX_${filenameToken(entry.id)}.png`;
         files.push({name:filename,data:await canvasBytes(entry.id,entry.record)});
       }
       const locals=[],centrals=[];let offset=0;

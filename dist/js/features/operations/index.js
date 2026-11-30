@@ -157,17 +157,18 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       if (event.target.id === "orderWorkId") syncOrderClientHelp();
       if (event.target.id === "registrationWorkMode") updateRegistrationWorkMode();
       if (event.target.id === "registrationExistingWorkId") syncRegistrationExistingWork();
-      if (event.target.id === "registrationPieceKind") updateRegistrationMoldFields();
+      if (event.target.id === "registrationPieceKind") { updateRegistrationMoldFields(); updateRegistrationPieceName(); }
       if (event.target.matches("[data-item-piece]") && $("orderProjectSections")) refreshOrderProjectSections();
-      if (event.target.id === "pieceKind") { updatePieceMoldFields(); updatePieceMetrics(); }
+      if (event.target.id === "pieceKind") { updatePieceMoldFields(); updatePieceMetrics(); updatePieceName(); }
       if (event.target.id === "pieceMoldPair") syncPieceMoldPair();
       if (event.target.id === "projectOrderId") refreshProjectSectionsForOrder();
     });
     $("operationsModalBody").addEventListener("input", (event) => {
-      if (["dimensionXcm", "dimensionYcm", "dimensionZcm"].includes(event.target.id)) updatePieceMetrics();
+      if (["dimensionXcm", "dimensionYcm", "dimensionZcm"].includes(event.target.id)) { updatePieceMetrics(); updatePieceName(); }
       if (["registrationDimensionX", "registrationDimensionY", "registrationDimensionZ"].includes(event.target.id)) {
         updateRegistrationMetrics();
         updateRegistrationPositionHint();
+        updateRegistrationPieceName();
       }
       if (event.target.matches("[data-item-quantity]") && $("orderProjectSections")) refreshOrderProjectSections();
     });
@@ -247,6 +248,44 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     return ({ braco: "Braço", pilar: "Pilar", viga: "Viga", placa: "Placa" })[value] || "Tipo pendente";
   }
 
+  // A peça é identificada pelo tipo e pelas dimensões solicitadas; o código fica nos vínculos internos.
+  function pieceDisplayName(piece) {
+    if (!piece) return "Peça";
+    const kind = piece.piece_kind || piece.pieceKind;
+    const label = pieceTypeLabel(kind);
+    const x = Number(piece.dimension_x_cm ?? piece.dimensionXcm);
+    const y = Number(piece.dimension_y_cm ?? piece.dimensionYcm);
+    const z = Number(piece.dimension_z_cm ?? piece.dimensionZcm);
+    if (![x, y, z].every((value) => Number.isFinite(value) && value > 0)) {
+      const fallback = [piece.display_name, piece.piece_name, piece.name]
+        .map((value) => String(value || "").trim())
+        .find((value) => value && !/^\d+$/.test(value));
+      return fallback || (label !== "Tipo pendente" ? label : "Peça");
+    }
+    const dimensions = [x, y, z].map((value) => formatNumber(value, 3));
+    return kind === "placa"
+      ? label + " " + dimensions[0] + "×" + dimensions[1] + "×" + dimensions[2]
+      : label + " " + dimensions[0] + "×" + dimensions[2];
+  }
+
+  function pieceDimensionDetail(piece) {
+    if (!piece) return "";
+    if (piece.piece_dimensions || piece.dimensions_label) return piece.piece_dimensions || piece.dimensions_label;
+    const x = Number(piece.dimension_x_cm ?? piece.dimensionXcm);
+    const y = Number(piece.dimension_y_cm ?? piece.dimensionYcm);
+    const z = Number(piece.dimension_z_cm ?? piece.dimensionZcm);
+    if (![x, y, z].every((value) => Number.isFinite(value) && value > 0)) return piece.dimensions || "";
+    const values = [x, y, z].map((value) => formatNumber(value, 3));
+    return String(piece.piece_kind || piece.pieceKind || "").toLowerCase() === "placa"
+      ? "Largura " + values[0] + " cm · altura " + values[1] + " cm · espessura " + values[2] + " cm"
+      : "Seção " + values[0] + "×" + values[2] + " cm · comprimento Y " + values[1] + " cm";
+  }
+
+  function pieceSummary(piece) {
+    const name = pieceDisplayName(piece);
+    const detail = pieceDimensionDetail(piece);
+    return detail ? name + " · " + detail : name;
+  }
   function catalogLabel(code) {
     const item = (state.data?.moldCatalog || []).find((row) => row.code === code);
     return item ? `${item.mold_type === "BRACO" ? "BRAÇO" : item.mold_type} ${item.measure_label} cm` : "Forma não informada";
@@ -331,13 +370,13 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       $("operationsRows").innerHTML = rows.length ? rows.map((order) => `<tr>
         <td>${escapeHtml(order.order_number || "Sem número")}<span class="muted">${order.items.reduce((total, item) => total + Number(item.quantity || 0), 0)} peças</span></td>
         <td>${escapeHtml(order.work_name || "Sem obra")}<span class="muted">${escapeHtml(order.client_name || "—")}</span></td>
-        <td>${order.items.map((item) => `${escapeHtml(item.piece_code || item.piece_name)} × ${Number(item.quantity)}`).join("<br>") || "—"}</td>
+        <td>${order.items.map((item) => `${escapeHtml(pieceSummary(item))} × ${Number(item.quantity)}`).join("<br>") || "—"}</td>
         <td>${dateBR(order.start_date)}</td><td>${dateBR(order.requested_due_date)}</td><td>${badge(order.status)}${order.waitingForPosition ? '<span class="muted">Aguardando posicao</span>' : ""}</td>
         <td><div class="row-actions">${order.hasResourceAllocation ? '<span class="ops-badge warn" title="Os itens são preservados para manter o histórico das alocações.">Alocação registrada</span>' : actionButton("edit", order.id, "Editar")}${labeledOrders.has(order.id) ? actionButton("open-order-labels", order.id, "Etiquetas") : ""}${actionButton("delete-record", order.id, "Apagar")}</div></td>
       </tr>`).join("") : `<tr><td colspan="7" class="empty">Nenhum pedido encontrado.</td></tr>`;
     } else if (state.tab === "engineering") {
       $("operationsTable").innerHTML = tableHeader("Engenharia", "Confira os itens recebidos e a forma selecionada ou as opções disponíveis. Esta consulta não cria dados nem altera o pedido.", "Pesquisar pedido, cliente ou peça", ["Pedido", "Itens recebidos", "Forma selecionada / opções", "Ações"]);
-      const rows = data.orders.filter((order) => `${order.order_number} ${order.client_name} ${order.work_name} ${order.items.map((item) => `${item.piece_code} ${item.piece_name}`).join(" ")}`.toLocaleLowerCase().includes(filter));
+      const rows = data.orders.filter((order) => `${order.order_number} ${order.client_name} ${order.work_name} ${order.items.map((item) => `${item.piece_name}`).join(" ")}`.toLocaleLowerCase().includes(filter));
       $("operationsRows").innerHTML = rows.length ? rows.map((order) => {
         const itemRows = order.items.map((item) => {
           const piece = data.pieceTypes.find((candidate) => candidate.id === item.piece_type_id);
@@ -353,7 +392,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
                 : options.length
                   ? `${options.length} combinação(ões) disponíveis`
                   : "Tipo sem combinação de forma cadastrada";
-          return `<div><strong>${escapeHtml(item.piece_code || item.piece_name || "Peça")}</strong> × ${Number(item.quantity)}<span class="muted">${escapeHtml(compatibility)}</span></div>`;
+          return `<div><strong>${escapeHtml(pieceSummary(item))}</strong> × ${Number(item.quantity)}<span class="muted">${escapeHtml(compatibility)}</span></div>`;
         }).join("") || "<span class=muted>Pedido sem itens cadastrados.</span>";
         return `<tr><td>${escapeHtml(order.order_number || "Sem número")}<span class="muted">${escapeHtml(order.client_name || order.work_name || "Cliente não informado")}</span></td><td>${itemRows}</td><td>${order.items.length ? `${order.items.length} tipo(s) de peça revisado(s)` : "Aguardando itens"}</td><td><div class="row-actions">${actionButton("edit", order.id, "Abrir pedido")}</div></td></tr>`;
       }).join("") : `<tr><td colspan="4" class="empty">Nenhum pedido encontrado para análise.</td></tr>`;
@@ -385,10 +424,10 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       restoreSearchFocus();
       return;
     } else if (state.tab === "pieces") {
-      $("operationsTable").innerHTML = tableHeader("Catálogo de peças", "Tipos fixos, dimensões em centímetros e métricas calculadas automaticamente.", "Pesquisar código ou peça", ["Código / peça", "Tipo", "Medidas (cm)", "Volume / peso", "Etapas", "Formas", "Ações"]);
+      $("operationsTable").innerHTML = tableHeader("Catálogo de peças", "Tipos fixos, dimensões em centímetros e métricas calculadas automaticamente.", "Pesquisar peça ou medida", ["Peça / dimensões", "Tipo", "Medidas (cm)", "Volume / peso", "Etapas", "Formas", "Ações"]);
       const rows = data.pieceTypes.filter((piece) => `${piece.code} ${piece.name} ${piece.piece_kind || ""} ${piece.dimensions}`.toLocaleLowerCase().includes(filter));
       $("operationsRows").innerHTML = rows.length ? rows.map((piece) => `<tr>
-        <td>${escapeHtml(piece.code)}<span class="muted">${escapeHtml(piece.name)}</span></td>
+        <td><strong>${escapeHtml(pieceDisplayName(piece))}</strong><span class="muted">${escapeHtml(pieceDimensionDetail(piece))}</span></td>
         <td>${escapeHtml(pieceTypeLabel(piece.piece_kind))}</td>
         <td>${pieceDimensionsLabel(piece)}</td>
         ${pieceMetricsLabel(piece)}
@@ -415,7 +454,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const units = (state.data.productionUnits || []).filter((unit) => {
       if (unit.status === "cancelled") return false;
       const order = orders.get(unit.order_id);
-      return `${order?.order_number || ""} ${unit.piece_code} ${unit.piece_name} ${unit.status}`
+      return `${order?.order_number || ""} ${unit.piece_name} ${unit.status}`
         .toLocaleLowerCase().includes(filter);
     });
     $("operationsTable").innerHTML = tableHeader("Produzir", "Conclua cada etapa da unidade. Apagar uma unidade planejada ou em produção reduz a quantidade do pedido e preserva o histórico executado.", "Pesquisar pedido ou peça", ["Pedido", "Peça produzida", "Etapas", "Status da peça", "Ação"]);
@@ -425,7 +464,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       const steps = (unit.steps || []).map((step) => `${escapeHtml(step.step_kind)}: ${escapeHtml(statusLabel(step.status))}`).join(" · ");
       const canFinish = next && !["cancelled", "scrapped", "pronta"].includes(unit.status) && next.status !== "cancelled";
       return `<tr><td>${escapeHtml(order?.order_number || "Pedido")}<span class="muted">${badge(order?.status)}</span></td>
-        <td>${escapeHtml(unit.piece_code || unit.piece_name || "Peça")} · unidade ${Number(unit.unit_sequence)}</td>
+        <td><strong>${escapeHtml(unit.piece_name || "Peça")}</strong><span class="muted">${escapeHtml(unit.piece_dimensions || "")} · unidade ${Number(unit.unit_sequence)}</span></td>
         <td>${steps || "Etapas não cadastradas"}</td><td>${badge(unit.status)}</td>
         <td><div class="row-actions">${canFinish ? actionButton("complete-production-step", next.id, `Concluir ${escapeHtml(next.step_kind)}`) : unit.status === "pronta" ? "Peça pronta" : "Aguardando etapa"}${["planned", "in_progress"].includes(unit.status) ? actionButton("withdraw-unit", unit.id, "Apagar") : ""}</div></td></tr>`;
     }).join("") : `<tr><td colspan="5" class="empty">Nenhuma unidade programada. Confirme um pedido no Planejamento para iniciar a produção.</td></tr>`;
@@ -436,7 +475,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const data = state.data;
     const rows = data.molds.filter((mold) => `${mold.code} ${mold.name} ${mold.mold_type} ${mold.dimensions}`.toLocaleLowerCase().includes(filter));
     const moldById = new Map(data.molds.map((mold) => [mold.id, mold.code]));
-    const pieceById = new Map(data.pieceTypes.map((piece) => [piece.id, piece.code]));
+    const pieceById = new Map(data.pieceTypes.map((piece) => [piece.id, pieceDisplayName(piece)]));
     const orderItemById = new Map();
     for (const order of data.orders) for (const item of order.items) orderItemById.set(item.id, { item, order });
     const preparationDurationLabel = state.supportsFabio2 ? "5 dias úteis" : "7 dias corridos";
@@ -455,7 +494,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     </tr>`).join("") || `<tr><td colspan="5" class="empty">Nenhuma preparação registrada.</td></tr>`;
     const allocationRows = data.allocations.map((allocation) => {
       const linked = orderItemById.get(allocation.order_item_id);
-      const product = linked ? `${linked.order.order_number || "Pedido"} · ${linked.item.piece_code || linked.item.piece_name}` : "Item de produção";
+      const product = linked ? `${linked.order.order_number || "Pedido"} · ${linked.item.piece_name || "Peça"}` : "Item de produção";
       const resource = allocation.resource_kind === "mold" ? moldById.get(allocation.mold_id) || allocation.resource_name : allocation.resource_name;
       const override = allocation.conflict_reason ? `<span class="muted">Exceção: ${escapeHtml(allocation.conflict_responsible || "responsável não informado")} · ${escapeHtml(allocation.conflict_reason)}</span>` : "";
       return `<tr><td>${escapeHtml(resource)}</td><td>${escapeHtml(product)}${override}</td><td>${dateBR(allocation.start_date)} – ${dateBR(allocation.end_date)}</td><td>${badge(allocation.status)}</td><td><div class="row-actions">${actionButton("edit-allocation", allocation.id, "Editar")}${allocation.status !== "cancelled" ? actionButton("cancel-allocation", allocation.id, "Cancelar") : ""}</div></td></tr>`;
@@ -535,7 +574,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
 
   function multiSelectField(id, label, options, selectedIds, emptyText) {
     const choices = options.length
-      ? options.map((item) => `<option value="${escapeHtml(item.id)}" ${(selectedIds || []).includes(item.id) ? "selected" : ""}>${escapeHtml(item.code)} · ${escapeHtml(item.name)}</option>`).join("")
+      ? options.map((item) => `<option value="${escapeHtml(item.id)}" ${(selectedIds || []).includes(item.id) ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")
       : `<option disabled>${escapeHtml(emptyText)}</option>`;
     return `<div class="field full"><label for="${id}">${label} <span>Ctrl/Cmd para selecionar mais de um</span></label><select class="select" id="${id}" name="${id}" multiple>${choices}</select></div>`;
   }
@@ -593,8 +632,8 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       <div class="ops-form-hint full" id="registrationDeadlineSummary" aria-live="polite">O prazo será calculado após salvar as peças e suas quantidades.</div>
       <div class="ops-registration-items" id="registrationSavedItemsList" aria-live="polite"><p>Nenhum item incluído ainda.</p></div>
       <div class="ops-form-grid">
-        ${inputField("registrationPieceName", "Nome da peça", "", "text", { required: true })}
-        <div class="ops-form-hint full">O número da peça será gerado com 7 dígitos ao salvar o item.</div>
+        ${inputField("registrationPieceName", "Identificação automática", "", "text", { readonly: true })}
+        <div class="ops-form-hint full">O nome é montado automaticamente com o tipo e as dimensões informadas.</div>
         ${selectField("registrationPieceKind", "Tipo de peça", "", [["braco", "Braço"], ["pilar", "Pilar"], ["viga", "Viga"], ...(state.supportsFabio2 ? [["placa", "Placa"]] : [])], { required: true, placeholder: "Selecione o tipo" })}
         ${inputField("registrationQuantity", "Quantidade do pedido", "1", "number", { min: 1, step: 1, required: true })}
         ${inputField("registrationDimensionX", "Dimensão X (cm)", "", "number", { min: 0.001, step: "0.001", required: true })}
@@ -690,6 +729,17 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     return null;
   }
 
+  function updateRegistrationPieceName() {
+    const field = $("registrationPieceName");
+    if (!field) return;
+    const kind = $("registrationPieceKind")?.value;
+    const x = Number($("registrationDimensionX")?.value);
+    const y = Number($("registrationDimensionY")?.value);
+    const z = Number($("registrationDimensionZ")?.value);
+    field.value = kind && [x, y, z].every((value) => Number.isFinite(value) && value > 0)
+      ? pieceDisplayName({ piece_kind: kind, dimensionXcm: x, dimensionYcm: y, dimensionZcm: z })
+      : "";
+  }
   function updateRegistrationMoldFields() {
     const kind = $("registrationPieceKind")?.value;
     const isPlate = kind === "placa";
@@ -703,6 +753,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       if (label?.firstChild) label.firstChild.textContent = labelText;
     }
     updateRegistrationPositionHint();
+    updateRegistrationPieceName();
   }
 
   function updateRegistrationPositionHint() {
@@ -777,7 +828,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
   }
 
   function orderItemRow(item = {}) {
-    const typeOptions = state.data.pieceTypes.map((piece) => `<option value="${escapeHtml(piece.id)}" ${item.piece_type_id === piece.id ? "selected" : ""}>${escapeHtml(piece.code)} · ${escapeHtml(piece.name)}</option>`).join("");
+    const typeOptions = state.data.pieceTypes.map((piece) => `<option value="${escapeHtml(piece.id)}" ${item.piece_type_id === piece.id ? "selected" : ""}>${escapeHtml(pieceSummary(piece))}</option>`).join("");
     const itemKey = item.item_key || item.itemKey || item.id || createOrderItemKey();
     return `<div class="ops-item-row">
       <input type="hidden" data-item-key value="${escapeHtml(itemKey)}" />
@@ -799,7 +850,8 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       return {
         id: row.querySelector("[data-item-key]")?.value || "",
         piece_code: piece?.code || "",
-        piece_name: piece?.name || "",
+        piece_name: piece ? pieceDisplayName(piece) : "Peça",
+        piece_dimensions: piece ? pieceDimensionDetail(piece) : "",
         quantity: Number(row.querySelector("[data-item-quantity]")?.value || 0),
       };
     });
@@ -840,7 +892,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
 
   function projectItemRow(order, selected = {}) {
     const choices = (order?.items || []).map((item) =>
-      `<option value="${escapeHtml(item.id)}" ${selected.order_item_id === item.id ? "selected" : ""}>${escapeHtml(item.piece_code || item.piece_name || "Peça")} · ${Number(item.quantity)} solicitadas</option>`
+      `<option value="${escapeHtml(item.id)}" ${selected.order_item_id === item.id ? "selected" : ""}>${escapeHtml(pieceSummary(item))} · ${Number(item.quantity)} solicitadas</option>`
     ).join("");
     return `<div class="ops-project-item-row">
       <select class="select" data-project-item required><option value="">Selecione um item do pedido</option>${choices}</select>
@@ -970,8 +1022,8 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const dimensionYLabel = isPlate ? "Altura (cm)" : "Comprimento Y (cm)";
     const dimensionZLabel = isPlate ? "Espessura (cm)" : "Dimensão Z (cm)";
     const body = `<div class="ops-form-grid">
-      <div class="ops-form-hint full">${piece ? `Peça ${escapeHtml(piece.code)}.` : "O número da peça será gerado com 7 dígitos ao salvar."}</div>
-      ${inputField("name", "Nome da peça", piece?.name || "", "text", { required: true })}
+      <div class="ops-form-hint full">${piece ? `Peça ${escapeHtml(pieceDisplayName(piece))}.` : "A identificação é montada pelo tipo e pelas dimensões da peça."}</div>
+      ${inputField("name", "Identificação automática", piece ? pieceDisplayName(piece) : "", "text", { readonly: true })}
       ${selectField("pieceKind", "Tipo de peça", piece?.piece_kind || "", typeOptions, { required: true, placeholder: "Selecione braço, pilar, viga ou placa" })}
       ${inputField("dimensionXcm", dimensionXLabel, piece?.dimension_x_cm ?? "", "number", { min: 0.001, step: "0.001", required: true })}
       ${inputField("dimensionYcm", dimensionYLabel, piece?.dimension_y_cm ?? "", "number", { min: 0.001, step: "0.001", required: true })}
@@ -990,6 +1042,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     openModal(piece ? "Editar peça" : "Nova peça", "Para placa, informe largura, altura e espessura em centímetros. Volume e peso seguem o cálculo automático existente.", body, "piece", piece);
     updatePieceMoldFields();
     updatePieceMetrics();
+    updatePieceName();
   }
 
   function openMoldForm(mold = null) {
@@ -1077,6 +1130,17 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     syncPieceMoldPair();
   }
 
+  function updatePieceName() {
+    const field = $("name");
+    if (!field) return;
+    const kind = $("pieceKind")?.value;
+    const x = Number($("dimensionXcm")?.value);
+    const y = Number($("dimensionYcm")?.value);
+    const z = Number($("dimensionZcm")?.value);
+    field.value = kind && [x, y, z].every((value) => Number.isFinite(value) && value > 0)
+      ? pieceDisplayName({ piece_kind: kind, dimensionXcm: x, dimensionYcm: y, dimensionZcm: z })
+      : "";
+  }
   function updatePieceMetrics() {
     const x = Number(String($("dimensionXcm")?.value || "").replace(",", "."));
     const y = Number(String($("dimensionYcm")?.value || "").replace(",", "."));
@@ -1140,7 +1204,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const moldOptions = state.data.molds.filter((item) => item.status === "ativo").map((item) => [item.id, `${item.code} · ${item.name}`]);
     const orderItemOptions = [];
     for (const order of state.data.orders.filter((item) => !["concluido", "entregue", "cancelado"].includes(item.status))) {
-      for (const item of order.items) orderItemOptions.push([item.id, `${order.order_number || "Pedido"} · ${item.piece_code || item.piece_name} × ${item.quantity}`]);
+      for (const item of order.items) orderItemOptions.push([item.id, `${order.order_number || "Pedido"} · ${item.piece_name} × ${item.quantity}`]);
     }
     const resourceKind = allocation?.resource_kind || (mold ? "mold" : "mold");
     const body = `<div class="ops-form-grid">
@@ -1239,7 +1303,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         }
         sectionId = sections[index].id;
       }
-      const piece = unit.piece_code || unit.piece_name || "Peça";
+      const piece = unit.piece_name || "Peça";
       const effect = orderItem.quantity === 1
         ? "Este é o último exemplar. O item também será retirado do pedido; seus dados e etapas ficarão na auditoria."
         : `A quantidade do item diminuirá de ${orderItem.quantity} para ${orderItem.quantity - 1}. As etapas já realizadas continuarão registradas para rastreabilidade.`;
@@ -1299,7 +1363,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       const target = state.tab === "orders"
         ? { kind: "order", record: data.orders.find((item) => item.id === id), label: "pedido", name: (item) => item.order_number, detail: "Itens, produção e etiquetas sairão das telas. Uma cópia do histórico ficará na auditoria, e as posições já usadas continuarão consideradas no planejamento." }
         : state.tab === "pieces"
-          ? { kind: "piece_type", record: data.pieceTypes.find((item) => item.id === id), label: "peça do catálogo", name: (item) => item.code, detail: "As associações com formas também serão apagadas." }
+          ? { kind: "piece_type", record: data.pieceTypes.find((item) => item.id === id), label: "peça do catálogo", name: (item) => pieceDisplayName(item), detail: "As associações com formas também serão apagadas." }
           : state.tab === "molds"
             ? { kind: "mold", record: data.molds.find((item) => item.id === id), label: "forma", name: (item) => item.code, detail: "As associações com peças também serão apagadas." }
             : null;
@@ -1365,7 +1429,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const target = $("registrationSavedItemsList");
     if (!target) return;
     target.innerHTML = rows.length
-      ? rows.map((item, index) => `<article class="ops-registration-item"><div><strong>${index + 1}. ${escapeHtml(item.code)} · ${escapeHtml(item.name)}</strong><span>${escapeHtml(item.kindLabel)} · ${item.quantity} un. · ${escapeHtml(item.dimensions)}</span></div><span>${escapeHtml(item.planningLabel)}</span></article>`).join("")
+      ? rows.map((item, index) => `<article class="ops-registration-item"><div><strong>${escapeHtml(item.name)}</strong><span>${escapeHtml(item.kindLabel)} · ${item.quantity} un. · ${escapeHtml(item.dimensions)}</span></div><span>${escapeHtml(item.planningLabel)}</span></article>`).join("")
       : "<p>Nenhum item incluído ainda.</p>";
   }
 
@@ -1387,12 +1451,12 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const form = $("operationsForm");
     const button = $("registrationSaveItem");
     if (!form.dataset.orderId || !button || button.disabled) return;
-    const requiredValues = ["registrationPieceName", "registrationPieceKind"];
+    const requiredValues = ["registrationPieceKind"];
     const missing = requiredValues.some((id) => !String($(id)?.value || "").trim());
     const requiredNumbers = ["registrationQuantity", "registrationDimensionX", "registrationDimensionY", "registrationDimensionZ"];
     const invalid = requiredNumbers.map((id) => $(id)).find((field) => !field?.checkValidity() || !Number.isFinite(Number(field.value)) || Number(field.value) <= 0);
     if (missing) {
-      showModalError("Preencha o nome e o tipo da peça.");
+      showModalError("Selecione o tipo da peça.");
       return;
     }
     if (invalid) { invalid.reportValidity(); return; }
@@ -1430,11 +1494,10 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       });
       renderRegistrationDeadline(response?.planning || {});
       const positions = response?.planning?.positionCodes || response?.registration?.positionCodes || [];
-      const pieceCode = /^\d{7}$/.test(String(response?.pieceCode || "")) ? response.pieceCode : "Número em atualização";
+      const pieceName = response?.pieceName || pieceDisplayName({ piece_kind: kind, dimensionXcm: x, dimensionYcm: y, dimensionZcm: z });
       const typeLabels = { braco: "Braço", pilar: "Pilar", viga: "Viga", placa: "Placa" };
       savedItems.push({
-        code: pieceCode,
-        name: formValue(form, "registrationPieceName"),
+        name: pieceName,
         kindLabel: typeLabels[kind],
         quantity: Number(formValue(form, "registrationQuantity")),
         dimensions: `${formatNumber(x, 3)} × ${formatNumber(y, 3)} × ${formatNumber(z, 3)} cm`,
@@ -1446,7 +1509,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       });
       form.dataset.registrationSavedItems = JSON.stringify(savedItems);
       renderRegistrationItems();
-      showModalSuccess(`Peça ${pieceCode} salva no pedido.`);
+      showModalSuccess(`Peça ${pieceName} salva no pedido.`);
       for (const id of ["registrationPieceName", "registrationDimensionX", "registrationDimensionY", "registrationDimensionZ", "registrationPieceObservations", "registrationItemObservations"]) {
         const field = $(id);
         if (field) field.value = "";
@@ -1454,6 +1517,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       $("registrationQuantity").value = "1";
       updateRegistrationMetrics();
       updateRegistrationPositionHint();
+      updateRegistrationPieceName();
       $("registrationPieceName").focus();
       await refreshData(true);
     } catch (error) {
@@ -1585,7 +1649,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
           if (incompleteItems.length) {
             const names = incompleteItems.slice(0, 3).map((item) => {
               const piece = state.data.pieceTypes.find((candidate) => candidate.id === item.pieceTypeId);
-              return `${piece?.code || piece?.name || "Item"}: ${item.quantity}`;
+              return `${piece ? pieceDisplayName(piece) : "Item"}: ${item.quantity}`;
             }).join(", ");
             throw new Error(`A distribuição das seções precisa fechar exatamente a quantidade do pedido. Confira: ${names}.`);
           }
@@ -1658,7 +1722,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
           (assignedByItem.get(item.id) || 0) !== Number(item.quantity)
         );
         if (incompleteItems.length) {
-          const itemNames = incompleteItems.slice(0, 3).map((item) => `${item.piece_code || item.piece_name}: ${item.quantity}`).join(", ");
+          const itemNames = incompleteItems.slice(0, 3).map((item) => `${item.piece_name}: ${item.quantity}`).join(", ");
           throw new Error(`A distribuição precisa fechar exatamente a quantidade pedida. Confira: ${itemNames}.`);
         }
         await operationsRepository.saveEngineeringProject({
@@ -1676,6 +1740,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
           dimensionZcm: formValue(form, "dimensionZcm"),
           observations: formValue(form, "observations"),
         };
+        const pieceDisplay = pieceDisplayName({ piece_kind: pieceKind, dimensionXcm: pieceRecord.dimensionXcm, dimensionYcm: pieceRecord.dimensionYcm, dimensionZcm: pieceRecord.dimensionZcm });
         const response = pieceKind === "placa"
           ? await operationsRepository.savePlateType(pieceRecord)
           : await operationsRepository.savePieceType({
@@ -1685,9 +1750,9 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
             ? { braco: formValue(form, "pieceMoldBraco") }
             : { leito: formValue(form, "pieceMoldLeito"), lateral: formValue(form, "pieceMoldLateral") },
         });
-        if (response?.planning?.warning) savedNotice = `Peça ${response?.pieceType?.code || ""} salva. ${response.planning.warning}`;
-        else if (response?.planning?.committed) savedNotice = `Peça ${response?.pieceType?.code || ""} salva e planejamento recalculado.`;
-        else savedNotice = `Peça ${response?.pieceType?.code || ""} salva.`;
+        if (response?.planning?.warning) savedNotice = `Peça ${pieceDisplay} salva. ${response.planning.warning}`;
+        else if (response?.planning?.committed) savedNotice = `Peça ${pieceDisplay} salva e planejamento recalculado.`;
+        else savedNotice = `Peça ${pieceDisplay} salva.`;
       } else if (kind === "mold") {
         await operationsRepository.saveMold({
           id,

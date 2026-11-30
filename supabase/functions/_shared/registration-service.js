@@ -5,6 +5,7 @@
  */
 import { simulateAndPersistFactoryDeadlines } from "./factory-plan-service.js";
 import { calculatePieceMetrics } from "./piece-metrics.js";
+import { formatPieceName } from "./piece-naming.js";
 import { getCurrentEngineeringParameters } from "./engineering-service.js";
 import { registrationRepository } from "./registration-repository.js";
 import { nextRegistrationCode } from "./registration-codes.js";
@@ -236,7 +237,7 @@ export async function addOrderPieceItem(db, organizationId, input) {
     id: pieceId,
     organization_id: organizationId,
     code: "", // Recebe o sequencial depois da validação das medidas e formas.
-    name: requiredText(input.pieceName, "o nome da peça", 180),
+    name: formatPieceName({ piece_kind: pieceKind, dimension_x_cm: dimensions.x, dimension_y_cm: dimensions.y, dimension_z_cm: dimensions.z }),
     piece_kind: pieceKind,
     production_minutes_per_unit: 0,
   };
@@ -333,6 +334,7 @@ export async function addOrderPieceItem(db, organizationId, input) {
   return {
     registration: data,
     pieceCode: piece.code,
+    pieceName: piece.name,
     planning: {
       committed: !isBudget && !planningError,
       simulatedOnly: isBudget,

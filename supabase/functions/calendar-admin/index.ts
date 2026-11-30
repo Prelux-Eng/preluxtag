@@ -8,6 +8,7 @@ import { getServerConfig } from "../_shared/env.js";
 import { ensurePost, handleError, json, readJson } from "../_shared/http.js";
 import { addDays, normalizeDate } from "../_shared/planner.js";
 import { summarizePlanningPeriods } from "../_shared/planning-periods.js";
+import { formatPieceDetails, formatPieceName } from "../_shared/piece-naming.js";
 import { createAdminClient } from "../_shared/supabaseClient.js";
 
 const BATCH_SIZE = 500;
@@ -213,7 +214,7 @@ async function readPlanningData(db: ReturnType<typeof createAdminClient>, organi
   const itemPositions = [...new Set((allocationsResult.data || []).map((allocation) => allocation.mold_position_id).filter(Boolean))];
   const [pieceTypesResult, allocatedPositionsResult] = await Promise.all([
     pieceTypeIds.length
-      ? db.from("piece_types").select("id, code, name").eq("organization_id", organizationId).in("id", pieceTypeIds)
+      ? db.from("piece_types").select("id, code, name, piece_kind, dimension_x_cm, dimension_y_cm, dimension_z_cm, dimensions").eq("organization_id", organizationId).in("id", pieceTypeIds)
       : Promise.resolve({ data: [], error: null }),
     itemPositions.length
       ? db.from("mold_positions").select("id, code").eq("organization_id", organizationId).in("id", itemPositions)
@@ -245,7 +246,8 @@ async function readPlanningData(db: ReturnType<typeof createAdminClient>, organi
       piece_type_id: item?.piece_type_id || null,
       sequence: item?.sequence || null,
       piece_code: piece?.code || "",
-      piece_name: piece?.name || "",
+      piece_name: piece ? formatPieceName(piece) : "Peça",
+      piece_dimensions: piece ? formatPieceDetails(piece) : "",
       position_code: positionCode,
       allocation_status: allocation?.status || null,
       scheduled_date: allocation?.scheduled_date || unit.planned_cast_date,
@@ -267,7 +269,8 @@ async function readPlanningData(db: ReturnType<typeof createAdminClient>, organi
     schedules: (schedules || []).map((schedule) => ({
       ...schedule,
       piece_code: pieceById.get(schedule.piece_type_id)?.code || "",
-      piece_name: pieceById.get(schedule.piece_type_id)?.name || "",
+      piece_name: pieceById.has(schedule.piece_type_id) ? formatPieceName(pieceById.get(schedule.piece_type_id)) : "Peça",
+      piece_dimensions: pieceById.has(schedule.piece_type_id) ? formatPieceDetails(pieceById.get(schedule.piece_type_id)) : "",
     })),
     productionOrders,
     capacityByPositions,

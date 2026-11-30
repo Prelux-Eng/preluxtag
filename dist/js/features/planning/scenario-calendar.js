@@ -4,7 +4,10 @@
  */
 export function calendarUnitsFromScenario(scenario, orders = []) {
   const itemLabels = new Map(orders.flatMap((order) =>
-    (order.items || []).map((item) => [item.id, item.piece_code || item.piece_name || "Peça"])
+    (order.items || []).map((item) => [item.id, {
+      name: item.piece_name || "Peça",
+      dimensions: item.piece_dimensions || "",
+    }])
   ));
   return (scenario?.orders || []).flatMap((order) => (order.units || []).map((unit) => {
     // Os passos do simulador carregam o horário exato previsto na fábrica.
@@ -14,7 +17,8 @@ export function calendarUnitsFromScenario(scenario, orders = []) {
       order_id: order.orderId,
       order_item_id: unit.itemId,
       piece_type_id: unit.pieceTypeId,
-      piece_code: itemLabels.get(unit.itemId) || "Peça",
+      piece_name: itemLabels.get(unit.itemId)?.name || "Peça",
+      piece_dimensions: itemLabels.get(unit.itemId)?.dimensions || "",
       position_code: unit.positionCode,
       planned_cast_date: unit.castDate,
       planned_cure_start_date: unit.cureStartDate,

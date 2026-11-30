@@ -188,7 +188,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
 
   function scheduleLabel(schedule) {
     const order = orderById(schedule.order_id);
-    const piece = [schedule.piece_code, schedule.piece_name].filter(Boolean).join(" · ");
+    const piece = [schedule.piece_name, schedule.piece_dimensions].filter(Boolean).join(" · ");
     return `${formatOrder(order)}${piece ? ` · ${piece}` : ""} · ${schedule.planned_quantity} un.`;
   }
 
@@ -246,7 +246,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
   }
 
   function unitPieceLabel(unit) {
-    return unit.piece_code || unit.piece_name || "Peça";
+    return unit.piece_name || "Peça";
   }
 
   // Formatação de leitura: cálculos e limites continuam vindo do servidor.
@@ -318,7 +318,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     const value = event.value;
     const order = orderById(unitOrder(value));
     const reference = order?.order_number || "Pedido";
-    const piece = value.piece_code || value.piece_name || "Peça";
+    const piece = [value.piece_name || "Peça", value.piece_dimensions].filter(Boolean).join(" · ");
     if (event.kind === "preparation") {
       return `Preparação · ${value.position_code || "sem posição"} · ${reference} · ${piece}`;
     }
@@ -384,7 +384,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
       const title = `${phaseEventLabel(event)} · ${formatDateBR(date)}${castingDetails}${value.forecast_kind ? " · previsão sem reserva gravada" : ""}${event.kind === "curing" ? " · cura não ocupa posição" : ""}`;
       const label = !useLegacyScheduleView()
         ? `${phaseEventLabel(event)}${isCasting && castingMinutes ? ` · ${castingMinutes} min` : ""}`
-        : `${formatOrder(order)} · ${value.piece_code || "produção"} · ${Number(value.planned_quantity)} un.`;
+        : `${formatOrder(order)} · ${value.piece_name || "produção"} · ${Number(value.planned_quantity)} un.`;
       return `<span class="calendar-event ${className} ${statusClass} ${value.forecast_kind === "quote" ? "quote-forecast" : ""}" title="${escapeHtml(title)}">${escapeHtml(label)}</span>`;
     }).join("");
     const remainingEvents = events.length - eventLimit;
@@ -497,7 +497,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     } else {
       appendRow("Programação resumida · sem posição individual", (date) => schedulesForDate(date).map((schedule) => {
         const order = orderById(schedule.order_id);
-        return `<button class="gantt-work casting-work" type="button" data-order-event="${escapeHtml(schedule.order_id)}" data-work-date="${date}" title="${escapeHtml(scheduleLabel(schedule))}">${escapeHtml(order?.order_number || "Pedido")} · ${escapeHtml(schedule.piece_code || "produção")} ×${Number(schedule.planned_quantity) || 0}</button>`;
+        return `<button class="gantt-work casting-work" type="button" data-order-event="${escapeHtml(schedule.order_id)}" data-work-date="${date}" title="${escapeHtml(scheduleLabel(schedule))}">${escapeHtml(order?.order_number || "Pedido")} · ${escapeHtml(schedule.piece_name || "produção")} ×${Number(schedule.planned_quantity) || 0}</button>`;
       }).join(""), "position-unavailable");
     }
     rows += `<div class="gantt-stage-heading">Cura · intervalo corrido, sem ocupar posição</div>`;

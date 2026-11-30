@@ -10,6 +10,7 @@ import { simulateAndPersistFactoryDeadlines } from "../_shared/factory-plan-serv
 import { calculatePieceMetrics } from "../_shared/piece-metrics.js";
 import { calculatePlateMetrics } from "../_shared/plate-metrics.js";
 import { getCurrentEngineeringParameters } from "../_shared/engineering-service.js";
+import { formatPieceDetails, formatPieceName } from "../_shared/piece-naming.js";
 import { addOrderPieceItem, createOrderHeader, createOrderPieceRegistration } from "../_shared/registration-service.js";
 import { nextRegistrationCode } from "../_shared/registration-codes.js";
 import { createAdminClient } from "../_shared/supabaseClient.js";
@@ -242,10 +243,16 @@ async function readOperationsData(db: any, organizationId: string) {
   for (const item of itemsResult.data || []) {
     const list = itemsByOrder.get(item.order_id) || [];
     const piece: any = pieceById.get(item.piece_type_id);
-    list.push({ ...item, piece_code: piece?.code || "", piece_name: piece?.name || "" });
+    list.push({
+      ...item,
+      piece_code: piece?.code || "",
+      piece_name: piece ? formatPieceName(piece) : "Peça",
+      piece_dimensions: piece ? formatPieceDetails(piece) : "",
+    });
     itemsByOrder.set(item.order_id, list);
   }
   const orderItemById = new Map((itemsResult.data || []).map((item: any) => [item.id, item]));
+  const productionUnitById = new Map((productionOrdersResult.data || []).map((unit: any) => [unit.id, unit]));
   const productionStepsByUnit = new Map<string, any[]>();
   for (const step of stepsResult.data || []) {
     const list = productionStepsByUnit.get(step.production_order_id) || [];
@@ -304,6 +311,8 @@ async function readOperationsData(db: any, organizationId: string) {
     })),
     pieceTypes: activePieces.map((piece: any) => ({
       ...piece,
+      display_name: formatPieceName(piece),
+      dimensions_label: formatPieceDetails(piece),
       mold_ids: moldIdsByPiece.get(piece.id) || [],
       mold_catalogs: moldCatalogsByPiece.get(piece.id) || {},
     })),
@@ -327,10 +336,21 @@ async function readOperationsData(db: any, organizationId: string) {
     productionUnits: fabio2Available ? (productionOrdersResult.data || []).map((unit: any) => {
       const item: any = orderItemById.get(unit.order_item_id);
       const piece: any = pieceById.get(item?.piece_type_id);
-      return { ...unit, piece_code: piece?.code || "", piece_name: piece?.name || "",
+      return { ...unit, piece_code: piece?.code || "", piece_name: piece ? formatPieceName(piece) : "Peça",
+        piece_dimensions: piece ? formatPieceDetails(piece) : "",
         steps: (productionStepsByUnit.get(unit.id) || []).sort((a, b) => a.sequence - b.sequence) };
     }) : [],
-    productionLabels: labelsResult.data || [],
+    productionLabels: (labelsResult.data || []).map((label: any) => {
+      const unit: any = productionUnitById.get(label.production_order_id);
+      const item: any = orderItemById.get(unit?.order_item_id);
+      const piece: any = pieceById.get(item?.piece_type_id);
+      return {
+        ...label,
+        unit_sequence: unit?.unit_sequence || null,
+        piece_name: piece ? formatPieceName(piece) : label.piece_name || "Peça",
+        piece_dimensions: piece ? formatPieceDetails(piece) : "",
+      };
+    }),
     calculationConstants: fabio2Available ? constantsResult.data || [] : [],
   };
 }
@@ -732,7 +752,7 @@ async function handler(request: Request) {
       const record = {
         id: pieceId,
         code: await stableRegistrationCode(db, organizationId, "piece_types", pieceId),
-        name: textValue(input.name, "o nome da peça", 180, true),
+        name: formatPieceName({ piece_kind: pieceKind, dimension_x_cm: dimensionXcm, dimension_y_cm: dimensionYcm, dimension_z_cm: dimensionZcm }),
         pieceKind,
         dimensionXcm,
         dimensionYcm,
@@ -781,7 +801,7 @@ async function handler(request: Request) {
       const record = {
         id: pieceId,
         code: await stableRegistrationCode(db, organizationId, "piece_types", pieceId),
-        name: textValue(input.name, "o nome da placa", 180, true),
+        name: formatPieceName({ piece_kind: "placa", dimension_x_cm: dimensionXcm, dimension_y_cm: dimensionYcm, dimension_z_cm: dimensionZcm }),
         dimensionXcm,
         dimensionYcm,
         dimensionZcm,
