@@ -44,6 +44,8 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     selectedQuoteIds: new Set(),
     simulationError: "",
     scenarioDirty: false,
+    simulatingScenario: false,
+    scenarioInputKey: "",
     confirmingScenario: false,
     simulationVersion: 0,
     positions: [],
@@ -60,7 +62,6 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     refreshPending: false,
     refreshRebuildCalendar: false,
     refreshQuiet: true,
-    simulationTimer: null,
     deferredRefresh: null,
     lastResumeRefreshAt: 0,
   };
@@ -564,6 +565,38 @@ export function initializePlanning({ planningRepository, operationsRepository, n
 
   // Orçamentos são incluídos somente por escolha explícita. Pedidos aprovados
   // entram automaticamente na fila calculada pelo servidor.
+  function scenarioInputKey() {
+    return JSON.stringify({
+      selectedQuoteIds: [...state.selectedQuoteIds].sort(),
+      orders: state.orders,
+      productionOrders: state.productionOrders,
+      days: state.days,
+      exceptions: state.exceptions,
+      schedules: state.schedules,
+      positions: state.positions,
+      capacityByPositions: state.capacityByPositions,
+      startedOrderIds: [...state.startedOrderIds].sort(),
+      settings: state.settings,
+    });
+  }
+
+  function invalidateScenario() {
+    state.simulationVersion += 1;
+    state.scenario = null;
+    state.scenarioUnits = null;
+    state.scenarioInputKey = "";
+    state.simulationError = "";
+    state.scenarioDirty = true;
+    state.simulatingScenario = false;
+  }
+
+  function hasOrdersForSimulation() {
+    return state.selectedQuoteIds.size > 0 || state.orders.some((order) =>
+      ["aprovado", "em_producao", "atrasado"].includes(order.status)
+      && !state.startedOrderIds.includes(order.id)
+    );
+  }
+
   function renderScenario() {
     const selector = $('planningScenarioQuotes');
     const focusedQuoteId = selector.contains(document.activeElement) ? document.activeElement.value : null;
@@ -576,22 +609,29 @@ export function initializePlanning({ planningRepository, operationsRepository, n
       replacement?.focus({ preventScroll: true });
     }
     const result = $('planningScenarioResult');
+    const simulateButton = $('planningSimulateBtn');
     const confirmButton = $('planningConfirmBtn');
+    simulateButton.disabled = state.simulatingScenario || !hasOrdersForSimulation();
+    simulateButton.textContent = state.simulatingScenario ? "Calculando…" : "Simular produção";
     confirmButton.disabled = state.confirmingScenario || state.scenarioDirty || Boolean(state.simulationError) || !state.scenario?.orderCount;
     confirmButton.textContent = state.selectedQuoteIds.size
       ? "Aprovar orçamentos e confirmar fila"
       : "Confirmar fila aprovada";
+    if (state.simulatingScenario) {
+      result.innerHTML = '<p class="scenario-empty">Calculando a previsão solicitada…</p>';
+      return;
+    }
     if (state.simulationError) {
       result.innerHTML = `<p class="scenario-error">${escapeHtml(state.simulationError)}</p>`;
       return;
     }
     if (state.scenarioDirty) {
-      result.innerHTML = '<p class="scenario-empty">Calculando a previsão com a seleção atual…</p>';
+      result.innerHTML = '<p class="scenario-empty">A seleção ou os dados mudaram. Clique em “Simular produção” para recalcular a previsão.</p>';
       return;
     }
     const scenario = state.scenario;
     if (!scenario) {
-      result.innerHTML = '<p class="scenario-empty">A fila ainda não tem previsão calculada. Selecione um orçamento ou aprove um pedido.</p>';
+      result.innerHTML = '<p class="scenario-empty">A previsão ainda não foi calculada. Clique em “Simular produção” quando quiser consultar a fila.</p>';
       return;
     }
     if (!scenario.orderCount) {
@@ -630,42 +670,49 @@ export function initializePlanning({ planningRepository, operationsRepository, n
 
   async function simulateSelectedOrders() {
     const version = ++state.simulationVersion;
+    const inputKey = scenarioInputKey();
     const selectedIds = [...state.selectedQuoteIds];
     const approved = state.orders.some((order) => ["aprovado", "em_producao", "atrasado"].includes(order.status) && !state.startedOrderIds.includes(order.id));
     state.simulationError = "";
     state.scenarioDirty = true;
+    state.simulatingScenario = true;
+    state.scenario = null;
+    state.scenarioUnits = null;
     if (!approved && !selectedIds.length) {
-      state.scenario = null;
-      state.scenarioUnits = null;
       state.scenarioDirty = false;
+      state.simulatingScenario = false;
+      state.scenarioInputKey = inputKey;
+      renderCalendar();
       return;
     }
-    renderScenario();
+    renderCalendar();
     try {
       const response = await planningRepository.simulateProduction(selectedIds);
       if (version !== state.simulationVersion) return;
+      if (inputKey !== scenarioInputKey()) {
+        invalidateScenario();
+        renderCalendar();
+        return;
+      }
       state.scenario = response.scenario;
       state.scenarioUnits = calendarUnitsFromScenario(response.scenario, state.orders);
+      state.scenarioInputKey = inputKey;
       state.scenarioDirty = false;
     } catch (error) {
       if (version !== state.simulationVersion) return;
       state.simulationError = error.message || "Não foi possível calcular a simulação.";
       state.scenarioDirty = false;
+    } finally {
+      if (version === state.simulationVersion) {
+        state.simulatingScenario = false;
+        renderCalendar();
+      }
     }
   }
 
-  function scheduleScenarioSimulation() {
-    clearTimeout(state.simulationTimer);
-    state.simulationVersion += 1;
-    state.scenario = null;
-    state.scenarioUnits = null;
-    state.simulationError = "";
-    state.scenarioDirty = true;
+  function markScenarioForManualRecalculation() {
+    invalidateScenario();
     renderCalendar();
-    state.simulationTimer = window.setTimeout(async () => {
-      await simulateSelectedOrders();
-      renderCalendar();
-    }, 180);
   }
 
   async function confirmProductionScenario() {
@@ -1101,10 +1148,13 @@ export function initializePlanning({ planningRepository, operationsRepository, n
       state.capacityByPositions = planning.capacityByPositions || [];
       state.startedOrderIds = planning.startedOrderIds || [];
       state.settings = settings.settings ? { ...settings.settings, rules: settings.rules || [] } : state.settings;
+      const previousScenarioInputKey = state.scenarioInputKey;
       state.selectedQuoteIds = new Set([...state.selectedQuoteIds].filter((id) =>
         state.orders.some((order) => order.id === id && order.status === "orcamento")
       ));
-      await simulateSelectedOrders();
+      if (previousScenarioInputKey && previousScenarioInputKey !== scenarioInputKey()) {
+        invalidateScenario();
+      }
       renderCalendar();
     } catch (error) {
       if (quiet && state.days.length) return;
@@ -1342,18 +1392,19 @@ export function initializePlanning({ planningRepository, operationsRepository, n
   $('planningActivityBtn').addEventListener("click", () => openCalendarActivity());
   $('planningSettingsBtn').addEventListener("click", openCalendarSettings);
   $('planningOrderBtn').addEventListener("click", () => $('planningScenario').scrollIntoView({ behavior: "smooth", block: "start" }));
+  $('planningSimulateBtn').addEventListener("click", simulateSelectedOrders);
   $('planningConfirmBtn').addEventListener("click", confirmProductionScenario);
   $('planningScenarioQuotes').addEventListener("change", (event) => {
     if (!event.target.matches('input[type="checkbox"]')) return;
     if (event.target.checked) state.selectedQuoteIds.add(event.target.value);
     else state.selectedQuoteIds.delete(event.target.value);
-    scheduleScenarioSimulation();
+    markScenarioForManualRecalculation();
   });
   $('planningBacklogList').addEventListener("click", (event) => {
     const button = event.target.closest("[data-simulate-order-id]");
     if (!button) return;
     state.selectedQuoteIds.add(button.dataset.simulateOrderId);
-    scheduleScenarioSimulation();
+    markScenarioForManualRecalculation();
     $('planningScenario').scrollIntoView({ behavior: "smooth", block: "start" });
   });
   $('planningCalendarState').addEventListener("click", handleCalendarClick);
@@ -1410,6 +1461,8 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     }, 0);
   });
   window.addEventListener("prelux:operations:changed", () => {
+    invalidateScenario();
+    renderCalendar();
     requestPlanningRefresh({ rebuildCalendar: false, quiet: true });
   });
   // A navegação sinaliza a abertura da aba; atualizamos o calendário nesse momento.

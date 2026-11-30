@@ -61,9 +61,9 @@
           <div class="card metric-card"><small>Conflitos de capacidade</small><strong id="planningAlertsKpi">0</strong><span>datas acima das posições disponíveis</span></div>
         </div>
         <section class="card planning-scenario" id="planningScenario" aria-labelledby="planningScenarioTitle">
-          <div class="planning-backlog-head"><div><h3 id="planningScenarioTitle">Simulação de produção</h3><p>Pedidos aprovados entram na fila automaticamente. A previsão acompanha as alterações nos pedidos e nos orçamentos selecionados.</p></div><div class="planning-scenario-actions"><button class="btn primary" id="planningConfirmBtn" type="button" disabled>Confirmar fila</button></div></div>
+          <div class="planning-backlog-head"><div><h3 id="planningScenarioTitle">Simulação de produção</h3><p>Pedidos aprovados entram na fila. Clique em Simular produção para consultar a previsão; confirmar a fila reserva as posições.</p></div><div class="planning-scenario-actions"><button class="btn" id="planningSimulateBtn" type="button" disabled>Simular produção</button><button class="btn primary" id="planningConfirmBtn" type="button" disabled>Confirmar fila aprovada</button></div></div>
           <div class="scenario-quote-list" id="planningScenarioQuotes" role="group" aria-label="Orçamentos para simular"></div>
-          <div class="scenario-result" id="planningScenarioResult" aria-live="polite"><p class="scenario-empty">Carregando previsão…</p></div>
+          <div class="scenario-result" id="planningScenarioResult" aria-live="polite"><p class="scenario-empty">A previsão ainda não foi calculada. Clique em “Simular produção” quando quiser consultar a fila.</p></div>
         </section>
         <section class="card planning-backlog" aria-labelledby="planningBacklogTitle">
           <div class="planning-backlog-head"><div><h3 id="planningBacklogTitle">Pedidos aguardando programação</h3><p>Pedidos e obras aparecem pelo período cadastrado. A previsão usa os dados recebidos em Pedidos.</p></div><span class="planning-backlog-count" id="planningBacklogCount">0</span></div>
@@ -166,6 +166,6 @@
     };
   </script>
   <!-- A composição e a ordem das áreas ficam centralizadas no ponto de entrada. -->
-  <script type="module" src="js/main.js?v=15"></script>
+  <script type="module" src="js/main.js?v=16"></script>
 </body>
 </html>
