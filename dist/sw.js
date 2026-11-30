@@ -1,13 +1,13 @@
 // Versão do shell do app; avance sempre que mudar HTML, CSS ou JavaScript.
-const CACHE_NAME = "prelux-emissor-etiquetas-v51";
+const CACHE_NAME = "prelux-emissor-etiquetas-v52";
 const APP_SHELL = [
   "./",
   "./index.html",
   "./css/app.css?v=6",
-  "./css/operations.css?v=10",
+  "./css/operations.css?v=11",
   "./css/prelux-refresh.css?v=8",
   "./css/planning-print.css?v=2",
-  "./js/main.js?v=17",
+  "./js/main.js?v=18",
   "./js/core/api.js",
   "./js/core/navigation.js",
   "./js/domain/mold-compatibility.js",
