@@ -135,3 +135,35 @@
   .ops-registration-item>span{text-align:left;white-space:normal}
   .ops-form-actions .btn{width:100%}
 }
+/* Tabelas: hover de linha e foco visível para leitura de listas densas. */
+.operations-table tbody tr:hover td,.table tbody tr:hover td{background:#f6f9fc}
+.operations-table .icon-btn:focus-visible,.production-card-action:focus-visible,.segmented button:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+/* Produzir: quadro do chão de fábrica, uma coluna por etapa e um botão por cartão. */
+.production-head-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.production-board{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(230px,1fr);gap:12px;overflow-x:auto;padding:0 20px 20px}
+.production-column{display:flex;flex-direction:column;min-width:0;border:1px solid #e3eaf0;border-radius:12px;background:#f7f9fb}
+.production-column h4{display:flex;align-items:center;gap:8px;margin:0;padding:12px 14px;border-bottom:1px solid #e3eaf0;color:var(--ink);font-size:13px}
+.production-count{margin-left:auto;min-width:24px;padding:2px 8px;border-radius:999px;background:#fff;border:1px solid #d7e0e7;text-align:center;font-size:12px}
+.production-column-body{display:grid;align-content:start;gap:10px;padding:10px}
+.production-card{display:grid;gap:6px;padding:12px;border:1px solid #dfe7ee;border-left:4px solid #b8c6d2;border-radius:10px;background:#fff}
+.production-card.is-warn{border-left-color:#d57916}
+.production-card.is-bad{border-left-color:#c33b42}
+.production-card.is-good{border-left-color:#0b805e}
+.production-card header{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--muted)}
+.production-card header strong{color:var(--ink);font-size:13px}
+.production-card p{margin:0}
+.production-card-piece{font-weight:800;color:var(--ink);font-size:14px}
+.production-card-detail{color:var(--muted);font-size:12px}
+.production-card-timing{font-size:12px;font-weight:700;color:#42617a}
+.production-card-timing.warn{color:#a25a00}
+.production-card-timing.bad{color:#ad2e35}
+.production-card-timing.good{color:#08754f}
+.production-card-action{width:100%;min-height:48px;margin-top:4px;font-size:14px}
+.production-card-wait{color:var(--muted);font-size:12px;font-style:italic}
+.production-empty{margin:4px 2px;color:var(--muted);font-size:12px}
+.production-empty-all{padding:0 20px 20px;font-size:13px}
+@media(max-width:760px){
+  .production-head-tools{width:100%}
+  .production-head-tools .search{flex:1;width:auto}
+  .production-board{grid-auto-flow:row;grid-auto-columns:auto;overflow-x:visible}
+}
