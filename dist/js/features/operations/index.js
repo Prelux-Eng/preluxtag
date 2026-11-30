@@ -6,7 +6,7 @@
 export function initializeOperations({ operationsRepository, listPieceMoldOptions, navigate }) {
   const $ = (id) => document.getElementById(id);
   // Estado temporário da tela; os registros definitivos permanecem no Supabase.
-  const state = { data: null, tab: "orders", cadastroOpen: false, loading: false, refreshPromise: null, refreshPending: false, lastResumeRefreshAt: 0, query: "", supportsStage4: false, supportsFabio2: false };
+  const state = { data: null, tab: "orders", cadastroOpen: false, loading: false, refreshPromise: null, refreshPending: false, lastResumeRefreshAt: 0, query: "", productionView: "board", supportsStage4: false, supportsFabio2: false };
   const cadastroTabs = [
     ["works", "Obras"],
     ["pieces", "Peças"],
@@ -449,7 +449,41 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     restoreSearchFocus();
   }
 
-  function renderProduction(filter) {
+  // Etapas na ordem física da fábrica. Inspeção e liberação dividem a mesma
+  // coluna do quadro porque ainda não têm durações definidas pela engenharia.
+  const productionStepLabels = {
+    preparacao: "Preparação", concretagem: "Concretagem", cura: "Cura",
+    acabamento: "Acabamento", inspecao: "Inspeção", liberacao: "Liberação",
+  };
+  const productionColumns = [
+    ["preparacao", "Preparação", ["preparacao"]],
+    ["concretagem", "Concretagem", ["concretagem"]],
+    ["cura", "Cura", ["cura"]],
+    ["acabamento", "Acabamento", ["acabamento"]],
+    ["inspecao", "Inspeção e liberação", ["inspecao", "liberacao"]],
+  ];
+
+  function stepLabel(kind) {
+    return productionStepLabels[kind] || kind || "etapa";
+  }
+
+  function canFinishUnit(unit, next) {
+    return Boolean(next) && !["cancelled", "scrapped", "pronta"].includes(unit.status) && next.status !== "cancelled";
+  }
+
+  // Situação do prazo da próxima etapa: sempre texto + cor, nunca só a cor.
+  function stepTiming(step) {
+    if (!step?.planned_start_at) return { tone: "", text: "Sem horário planejado" };
+    const start = new Date(step.planned_start_at);
+    const end = new Date(step.planned_end_at || step.planned_start_at);
+    const now = new Date();
+    const time = start.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+    if (end < now) return { tone: "bad", text: `Atrasada · previsto até ${end.toLocaleDateString("pt-BR")}` };
+    if (start.toDateString() === now.toDateString() || (start < now && end >= now)) return { tone: "warn", text: `Hoje · ${time}` };
+    return { tone: "", text: `Prevista ${start.toLocaleDateString("pt-BR")} · ${time}` };
+  }
+
+  function productionUnitsFiltered(filter) {
     const orders = new Map(state.data.orders.map((order) => [order.id, order]));
     const units = (state.data.productionUnits || []).filter((unit) => {
       if (unit.status === "cancelled") return false;
@@ -457,17 +491,91 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       return `${order?.order_number || ""} ${unit.piece_name} ${unit.status}`
         .toLocaleLowerCase().includes(filter);
     });
-    $("operationsTable").innerHTML = tableHeader("Produzir", "Conclua cada etapa da unidade. Apagar uma unidade planejada ou em produção reduz a quantidade do pedido e preserva o histórico executado.", "Pesquisar pedido ou peça", ["Pedido", "Peça produzida", "Etapas", "Status da peça", "Ação"]);
-    $("operationsRows").innerHTML = units.length ? units.map((unit) => {
-      const order = orders.get(unit.order_id);
+    return { orders, units };
+  }
+
+  function productionHeader() {
+    const view = state.productionView;
+    return `<div class="operations-list-head"><div><h3>Produzir</h3><p>${view === "board"
+      ? "Quadro do chão de fábrica: cada cartão mostra a próxima etapa da peça e um único botão para concluí-la."
+      : "Conclua cada etapa da unidade. Apagar uma unidade planejada ou em produção reduz a quantidade do pedido e preserva o histórico executado."}</p></div>
+      <div class="production-head-tools"><div class="segmented" role="group" aria-label="Visão da produção"><button type="button" data-production-view="board" aria-pressed="${view === "board"}">Quadro</button><button type="button" data-production-view="list" aria-pressed="${view === "list"}">Lista</button></div>
+      <input class="search" id="operationsSearch" value="${escapeHtml(state.query)}" placeholder="Pesquisar pedido ou peça" aria-label="Pesquisar produção" /></div></div>`;
+  }
+
+  function productionCard(unit, order, next) {
+    const timing = stepTiming(next);
+    const finish = canFinishUnit(unit, next);
+    return `<article class="production-card${timing.tone ? ` is-${timing.tone}` : ""}">
+      <header><strong>${escapeHtml(order?.order_number || "Pedido")}</strong><span>Unidade ${Number(unit.unit_sequence)}</span></header>
+      <p class="production-card-piece">${escapeHtml(unit.piece_name || "Peça")}</p>
+      ${unit.piece_dimensions ? `<p class="production-card-detail">${escapeHtml(unit.piece_dimensions)}</p>` : ""}
+      <p class="production-card-timing${timing.tone ? ` ${timing.tone}` : ""}">${escapeHtml(timing.text)}</p>
+      ${finish
+        ? `<button class="btn primary production-card-action" type="button" data-ops-action="complete-production-step" data-id="${escapeHtml(next.id)}">Concluir ${escapeHtml(stepLabel(next.step_kind).toLocaleLowerCase("pt-BR"))}</button>`
+        : `<p class="production-card-wait">Aguardando etapa anterior</p>`}
+    </article>`;
+  }
+
+  function renderProductionBoard(orders, units) {
+    const columns = new Map(productionColumns.map(([key]) => [key, []]));
+    const ready = [];
+    const unscheduled = [];
+    for (const unit of units) {
+      if (unit.status === "pronta") { ready.push(unit); continue; }
       const next = (unit.steps || []).find((step) => step.status !== "done");
-      const steps = (unit.steps || []).map((step) => `${escapeHtml(step.step_kind)}: ${escapeHtml(statusLabel(step.status))}`).join(" · ");
-      const canFinish = next && !["cancelled", "scrapped", "pronta"].includes(unit.status) && next.status !== "cancelled";
-      return `<tr><td>${escapeHtml(order?.order_number || "Pedido")}<span class="muted">${badge(order?.status)}</span></td>
-        <td><strong>${escapeHtml(unit.piece_name || "Peça")}</strong><span class="muted">${escapeHtml(unit.piece_dimensions || "")} · unidade ${Number(unit.unit_sequence)}</span></td>
-        <td>${steps || "Etapas não cadastradas"}</td><td>${badge(unit.status)}</td>
-        <td><div class="row-actions">${canFinish ? actionButton("complete-production-step", next.id, `Concluir ${escapeHtml(next.step_kind)}`) : unit.status === "pronta" ? "Peça pronta" : "Aguardando etapa"}${["planned", "in_progress"].includes(unit.status) ? actionButton("withdraw-unit", unit.id, "Apagar") : ""}</div></td></tr>`;
-    }).join("") : `<tr><td colspan="5" class="empty">Nenhuma unidade programada. Confirme um pedido no Planejamento para iniciar a produção.</td></tr>`;
+      const column = productionColumns.find(([, , kinds]) => kinds.includes(next?.step_kind));
+      if (!next || !column) { unscheduled.push(unit); continue; }
+      columns.get(column[0]).push({ unit, next });
+    }
+    const byPlannedStart = (a, b) => String(a.next.planned_start_at || "").localeCompare(String(b.next.planned_start_at || ""));
+    const columnHtml = productionColumns.map(([key, label]) => {
+      const cards = columns.get(key).sort(byPlannedStart);
+      const late = cards.filter(({ next }) => stepTiming(next).tone === "bad").length;
+      return `<section class="production-column" aria-labelledby="productionColumn-${key}">
+        <h4 id="productionColumn-${key}">${label}<span class="production-count">${cards.length}</span>${late ? `<span class="ops-badge bad">${late} atrasada${late > 1 ? "s" : ""}</span>` : ""}</h4>
+        <div class="production-column-body">${cards.length
+          ? cards.map(({ unit, next }) => productionCard(unit, orders.get(unit.order_id), next)).join("")
+          : `<p class="production-empty">Nenhuma peça nesta etapa.</p>`}</div>
+      </section>`;
+    }).join("");
+    const readyHtml = `<section class="production-column production-column-ready" aria-labelledby="productionColumn-ready">
+      <h4 id="productionColumn-ready">Prontas<span class="production-count">${ready.length}</span></h4>
+      <div class="production-column-body">${ready.length
+        ? ready.map((unit) => `<article class="production-card is-good"><header><strong>${escapeHtml(orders.get(unit.order_id)?.order_number || "Pedido")}</strong><span>Unidade ${Number(unit.unit_sequence)}</span></header><p class="production-card-piece">${escapeHtml(unit.piece_name || "Peça")}</p><p class="production-card-timing good">Peça pronta</p></article>`).join("")
+        : `<p class="production-empty">Nenhuma peça pronta.</p>`}</div>
+    </section>`;
+    const pending = unscheduled.length
+      ? `<p class="operations-help">${unscheduled.length} unidade(s) sem etapa pendente reconhecida. Use a visão Lista para conferir.</p>`
+      : "";
+    return units.length
+      ? `<div class="production-board">${columnHtml}${readyHtml}</div>${pending}`
+      : `<p class="production-empty production-empty-all">Nenhuma unidade programada. Confirme um pedido no Planejamento para iniciar a produção.</p>`;
+  }
+
+  function renderProduction(filter) {
+    const { orders, units } = productionUnitsFiltered(filter);
+    if (state.productionView === "board") {
+      $("operationsTable").innerHTML = productionHeader() + renderProductionBoard(orders, units);
+    } else {
+      $("operationsTable").innerHTML = productionHeader() + `<div class="table-wrap"><table class="operations-table"><thead><tr>${["Pedido", "Peça produzida", "Etapas", "Status da peça", "Ação"].map((header) => `<th>${header}</th>`).join("")}</tr></thead><tbody id="operationsRows"></tbody></table></div>`;
+      $("operationsRows").innerHTML = units.length ? units.map((unit) => {
+        const order = orders.get(unit.order_id);
+        const next = (unit.steps || []).find((step) => step.status !== "done");
+        const steps = (unit.steps || []).map((step) => `${escapeHtml(stepLabel(step.step_kind))}: ${escapeHtml(statusLabel(step.status))}`).join(" · ");
+        return `<tr><td>${escapeHtml(order?.order_number || "Pedido")}<span class="muted">${badge(order?.status)}</span></td>
+          <td><strong>${escapeHtml(unit.piece_name || "Peça")}</strong><span class="muted">${escapeHtml(unit.piece_dimensions || "")} · unidade ${Number(unit.unit_sequence)}</span></td>
+          <td>${steps || "Etapas não cadastradas"}</td><td>${badge(unit.status)}</td>
+          <td><div class="row-actions">${canFinishUnit(unit, next) ? actionButton("complete-production-step", next.id, `Concluir ${escapeHtml(stepLabel(next.step_kind).toLocaleLowerCase("pt-BR"))}`) : unit.status === "pronta" ? "Peça pronta" : "Aguardando etapa"}${["planned", "in_progress"].includes(unit.status) ? actionButton("withdraw-unit", unit.id, "Apagar") : ""}</div></td></tr>`;
+      }).join("") : `<tr><td colspan="5" class="empty">Nenhuma unidade programada. Confirme um pedido no Planejamento para iniciar a produção.</td></tr>`;
+    }
+    $("operationsTable").querySelectorAll("[data-production-view]").forEach((button) => {
+      button.addEventListener("click", () => {
+        if (state.productionView === button.dataset.productionView) return;
+        state.productionView = button.dataset.productionView;
+        renderTable(state.query);
+      });
+    });
     $("operationsSearch").addEventListener("input", (event) => { state.query = event.target.value; renderTable(state.query); });
   }
 
