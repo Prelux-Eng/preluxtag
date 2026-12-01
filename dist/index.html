@@ -3,32 +3,41 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="Etiquetas, planejamento e cadastros de produção de peças pré-moldadas PRELUX." />
-  <meta name="theme-color" content="#071b2d" />
+  <meta name="description" content="Pedidos, planejamento e etiquetas de produção PRELUX." />
+  <meta name="theme-color" content="#06182a" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <link rel="manifest" href="manifest.webmanifest" />
-  <link rel="stylesheet" href="css/operations.css?v=4" />
-  <link rel="stylesheet" href="css/app.css?v=3" />
-  <link rel="apple-touch-icon" href="icons/icon-192.png" />
-  <title>PRELUX · Etiquetas</title>
+  <link rel="manifest" href="manifest.webmanifest?v=4" />
+  <link rel="stylesheet" href="css/operations.css?v=11" />
+  <link rel="stylesheet" href="css/app.css?v=6" />
+  <link rel="stylesheet" href="css/prelux-refresh.css?v=8" />
+  <link rel="stylesheet" href="css/planning-print.css?v=2" />
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png?v=4" />
+  <link rel="icon" type="image/png" sizes="64x64" href="icons/favicon-64.png?v=4" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png?v=4" />
+  <title>PRELUX · Pedidos</title>
 </head>
 <body>
   <div class="shell">
     <aside class="sidebar">
-      <div class="brand"><div class="brand-mark">P</div><div><strong>PRELUX</strong><span>RASTREABILIDADE</span></div></div>
-      <nav class="nav" role="tablist" aria-orientation="vertical" aria-label="Seções do Prelux">
-        <button class="active" type="button" role="tab" id="tabEtiquetas" aria-controls="etiquetasView" aria-selected="true" tabindex="0" data-view="etiquetas"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>Etiquetas</button>
-        <button type="button" role="tab" id="tabPlanejamento" aria-controls="planningView" aria-selected="false" tabindex="-1" data-view="planejamento"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4M3 9h18M8 13h3M13 13h3M8 17h3"/></svg>Planejamento</button>
-        <button type="button" role="tab" id="tabCadastros" aria-controls="operationsView" aria-selected="false" tabindex="-1" data-view="cadastros"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 5h16v14H4z"/><path d="M8 9h8M8 13h5M17 13v5M14.5 15.5h5"/></svg>Cadastros</button>
+      <div class="brand"><img class="brand-logo" src="assets/logo-prelux-clara.png" width="318" height="170" alt="PRELUX Estruturas Premoldadas" /></div>
+      <nav class="nav" role="tablist" aria-orientation="vertical" aria-label="Etapas e áreas do PRELUX">
+        <button class="active" type="button" role="tab" id="tabPedidos" aria-controls="operationsView" aria-selected="true" tabindex="0" data-view="pedidos"><span class="nav-icon"><img src="assets/icone-cadastro-claro.png" alt="" aria-hidden="true" /></span><span>PEDIDOS</span></button>
+        <button type="button" role="tab" id="tabEngenharia" aria-controls="operationsView" aria-selected="false" tabindex="-1" data-view="engenharia"><span class="nav-icon"><img src="assets/icone-engenharia-claro.png" alt="" aria-hidden="true" /></span><span>ENGENHARIA</span></button>
+        <button type="button" role="tab" id="tabProjeto" aria-controls="operationsView" aria-selected="false" tabindex="-1" data-view="projeto"><span class="nav-icon"><img src="assets/icone-planejamento-claro.png" alt="" aria-hidden="true" /></span><span>PROJETO</span></button>
+        <button type="button" role="tab" id="tabProduzir" aria-controls="operationsView" aria-selected="false" tabindex="-1" data-view="produzir"><span class="nav-icon"><img src="assets/icone-etiqueta-claro.png" alt="" aria-hidden="true" /></span><span>PRODUZIR</span></button>
+        <span class="nav-divider" aria-hidden="true"></span>
+        <button type="button" role="tab" id="tabPlanejamento" aria-controls="planningView" aria-selected="false" tabindex="-1" data-view="planejamento"><span class="nav-icon"><img src="assets/icone-planejamento-claro.png" alt="" aria-hidden="true" /></span><span>PLANEJAMENTO</span></button>
+        <button type="button" role="tab" id="tabEtiquetas" aria-controls="etiquetasView" aria-selected="false" tabindex="-1" data-view="etiquetas"><span class="nav-icon"><img src="assets/icone-etiqueta-claro.png" alt="" aria-hidden="true" /></span><span>ETIQUETAS</span></button>
       </nav>
-      <div class="side-note">Controle visual para fabricação, inspeção e expedição de peças pré-moldadas.</div>
     </aside>
     <main>
-      <header class="topbar"><div><h1 id="pageTitle">Etiquetas</h1><p id="pageDescription">Identificação e rastreabilidade de peças pré-moldadas</p></div><div class="pill"><span class="dot"></span> Operação local</div></header>
-      <section class="content" id="etiquetasView" role="tabpanel" aria-labelledby="tabEtiquetas">
-        <div class="toolbar"><div><h2>Nova etiqueta</h2><p>Preencha os dados e gere o PNG no padrão PRELUX.</p></div><div class="actions"><button class="btn ghost" id="clearBtn">Limpar formulário</button><button class="btn primary" id="saveBtn">Salvar peça</button></div></div>
+      <header class="topbar"><h1 id="pageTitle">Pedidos</h1><div class="pill"><span class="dot"></span> Acesso sem login</div></header>
+      <section class="labels-section" id="etiquetasView" role="tabpanel" aria-labelledby="tabEtiquetas" aria-label="Etiquetas dos pedidos" hidden>
+
+        <section class="card records-card" id="generatedLabelsCard"><div class="card-head"><div><h3>Etiquetas dos pedidos</h3><small id="generatedLabelCount">Carregando etiquetas do banco…</small></div></div><div class="field full label-print-actor" hidden><label for="labelPrintActor">Responsável pela emissão ou reimpressão</label><input class="input" id="labelPrintActor" maxlength="120" autocomplete="name" placeholder="Informe seu nome antes de baixar ou imprimir etiquetas" /><small class="form-help">Como o sistema ainda não exige login, este nome é informado pelo operador. O registro confirma a solicitação, não que a impressora concluiu a impressão.</small></div><div class="table-wrap"><table class="table"><thead><tr><th>Pedido / unidade</th><th>Peça</th><th>Cliente</th><th>Ações</th></tr></thead><tbody id="generatedLabelsBody"><tr><td colspan="4" class="empty">Nenhuma etiqueta gerada para pedidos até agora.</td></tr></tbody></table></div></section>
+        <div class="toolbar"><div><h2>Etiqueta avulsa</h2><p>O editor manual continua disponível para peças fora do fluxo automático.</p></div><div class="actions"><button class="btn ghost" id="clearBtn">Limpar formulário</button><button class="btn primary" id="saveBtn">Salvar peça</button></div></div>
         <div class="grid">
           <section class="card" id="editorCard"><div class="card-head"><h3>Dados da peça</h3><small>Campos obrigatórios marcados com *</small></div><form class="form" id="pieceForm">
             <div class="field"><label for="pieceId">ID da peça / tipo <span>*</span></label><input class="input" id="pieceId" required placeholder="Ex.: PILAR" autocomplete="off" /></div>
@@ -40,27 +49,32 @@
           </form></section>
           <section class="card preview-card"><div class="preview-top"><h3>Pré-visualização</h3><span id="previewMeta">Etiqueta 1 de 1 · PNG · 1536 × 1024 px</span></div><div class="canvas-wrap"><canvas id="labelCanvas" width="1536" height="1024"></canvas></div><div class="preview-actions"><button class="btn primary" id="downloadBtn">Baixar PNG atual</button><button class="btn" id="downloadAllBtn">Baixar lote (ZIP)</button><button class="btn" id="printBtn">Imprimir lote</button></div></section>
         </div>
-        <section class="card records-card" id="historyCard"><div class="card-head"><div><h3>Peças cadastradas</h3><small id="recordCount">0 registros salvos neste navegador</small></div><div class="record-tools"><input class="search" id="search" placeholder="Pesquisar ID ou cliente" /></div></div><div class="table-wrap"><table class="table"><thead><tr><th>ID / sequência</th><th>Quantidade</th><th>Cliente</th><th>Observações</th><th>Ações</th></tr></thead><tbody id="recordsBody"></tbody></table></div></section>
+        <section class="card records-card" id="historyCard"><div class="card-head"><div><h3>Etiquetas avulsas</h3><small id="recordCount">0 registros salvos neste navegador</small></div><div class="record-tools"><input class="search" id="search" placeholder="Pesquisar ID ou cliente" /></div></div><div class="table-wrap"><table class="table"><thead><tr><th>ID / sequência</th><th>Quantidade</th><th>Cliente</th><th>Observações</th><th>Ações</th></tr></thead><tbody id="recordsBody"></tbody></table></div></section>
       </section>
       <section class="content planning-view" id="planningView" role="tabpanel" aria-labelledby="tabPlanejamento" hidden>
-        <div class="toolbar"><div><h2>Planejamento da produção</h2><p>Pedidos e obras são exibidos pelas datas do calendário; estoque mínimo não altera o planejamento.</p></div><div class="actions"><button class="btn" id="planningRefreshBtn" type="button">Atualizar calendário</button><button class="btn primary" id="planningNextBtn" type="button">Ir para etiquetas</button></div></div>
+        <div class="planning-print-report" id="planningPrintReport"></div>
+        <div class="toolbar"><div><h2>Fila e calendário</h2><p>Pedidos aprovados, prazos e ocupação das quatro posições.</p></div><div class="actions"><button class="btn" id="planningPdfBtn" type="button" title="Abre a impressão do navegador; escolha Salvar como PDF.">Calendário em PDF</button><button class="btn primary" id="planningNextBtn" type="button">Etiquetas dos pedidos</button></div></div>
         <div class="metric-grid">
           <div class="card metric-card"><small>Pedidos ativos</small><strong id="planningOrdersKpi">0</strong><span>pedidos com status aberto</span></div>
-          <div class="card metric-card"><small>Ocupação das posições</small><strong id="planningOccupancyKpi">0%</strong><span>concretagens ÷ posições nos dias úteis</span></div>
-          <div class="card metric-card"><small>Posições usadas hoje</small><strong id="planningCapacityKpi">0/4</strong><span>concretagem ocupa a posição por um dia</span></div>
+          <div class="card metric-card"><small>Ocupação das posições</small><strong id="planningOccupancyKpi">0%</strong><span>preparação + concretagem ÷ vagas úteis</span></div>
+          <div class="card metric-card"><small>Posições usadas hoje</small><strong id="planningCapacityKpi">0/4</strong><span>preparação + concretagem</span></div>
           <div class="card metric-card"><small>Conflitos de capacidade</small><strong id="planningAlertsKpi">0</strong><span>datas acima das posições disponíveis</span></div>
         </div>
+        <section class="card planning-scenario" id="planningScenario" aria-labelledby="planningScenarioTitle">
+          <div class="planning-backlog-head"><div><h3 id="planningScenarioTitle">Simulação de produção</h3><p>Pedidos aprovados entram na fila. Clique em Simular produção para consultar a previsão; confirmar a fila reserva as posições.</p></div><div class="planning-scenario-actions"><button class="btn" id="planningSimulateBtn" type="button" disabled>Simular produção</button><button class="btn primary" id="planningConfirmBtn" type="button" disabled>Confirmar fila aprovada</button></div></div>
+          <div class="scenario-quote-list" id="planningScenarioQuotes" role="group" aria-label="Orçamentos para simular"></div>
+          <div class="scenario-result" id="planningScenarioResult" aria-live="polite"><p class="scenario-empty">A previsão ainda não foi calculada. Clique em “Simular produção” quando quiser consultar a fila.</p></div>
+        </section>
         <section class="card planning-backlog" aria-labelledby="planningBacklogTitle">
-          <div class="planning-backlog-head"><div><h3 id="planningBacklogTitle">Pedidos aguardando programação</h3><p>Pedidos e obras aparecem automaticamente no calendário pelo período cadastrado. A alocação da capacidade é confirmada na prévia.</p></div><span class="planning-backlog-count" id="planningBacklogCount">0</span></div>
+          <div class="planning-backlog-head"><div><h3 id="planningBacklogTitle">Pedidos aguardando programação</h3><p>Pedidos e obras aparecem pelo período cadastrado. A previsão usa os dados recebidos em Pedidos.</p></div><span class="planning-backlog-count" id="planningBacklogCount">0</span></div>
           <div class="planning-backlog-list" id="planningBacklogList" aria-live="polite"><p class="planning-backlog-empty">Carregando pedidos do cadastro…</p></div>
           <div class="planning-backlog-works" id="planningBacklogWorks" hidden></div>
         </section>
         <div class="planning-grid">
-          <section class="card calendar-card"><div class="calendar-toolbar"><h3 id="planningCalendarHeading">Calendário mensal</h3><div class="calendar-controls"><div class="segmented" role="group" aria-label="Visão do calendário"><button type="button" data-calendar-mode="month" aria-pressed="true">Mês</button><button type="button" data-calendar-mode="week" aria-pressed="false">Semana</button><button type="button" data-calendar-mode="gantt" aria-pressed="false">Gantt</button></div><div class="actions"><button class="btn" id="planningSettingsBtn" type="button">Semana padrão</button><button class="btn" id="planningOrderBtn" type="button">Planejar pedido</button><button class="btn" id="planningActivityBtn" type="button">Nova atividade</button><div class="month-control"><label for="planningAnchor" class="sr-only">Data de referência</label><input id="planningAnchor" type="date" /><button class="icon-btn" id="planningPrevious" type="button" aria-label="Período anterior">‹</button><button class="icon-btn" id="planningNextPeriod" type="button" aria-label="Próximo período">›</button></div></div></div></div><div class="planning-summary" id="planningCalendarSummary">Carregando datas, posições, pedidos e etapas.</div><div class="calendar-placeholder" id="planningCalendarState"><div><strong>Calendário pronto para receber a programação</strong><p>Atualize o calendário para carregar dias úteis, pedidos e etapas da produção.</p></div></div><div class="calendar-legend"><span><i class="work"></i> dia útil</span><span><i class="off"></i> sem concretagem</span><span><i class="activity"></i> atividade do calendário</span><span><i class="casting"></i> concretagem / posição ocupada</span><span><i class="curing"></i> cura / não ocupa posição</span><span><i class="finish"></i> acabamento</span><span><i class="order-window"></i> período do pedido</span><span><i class="work-window"></i> período da obra</span><span>Arraste uma concretagem para simular nova data.</span></div></section>
-          <section class="card"><div class="module-note"><h3>Produção por data</h3><p>O calendário considera os dias úteis e as posições físicas de forma.</p><div class="connection-state" id="planningConnectionState"><span class="dot"></span><span>Conectando ao backend de produção.</span></div></div><div class="planning-list"><div><span>Semana padrão</span><strong id="planningWorkdaysSummary">Segunda a sexta</strong></div><div><span>Capacidade de concretagem</span><strong id="planningDefaultCapacitySummary">4 posições por dia útil</strong></div><div><span>Ocupação da posição</span><strong>Concretagem até o fim da cura</strong></div><div><span>Cura e acabamento</span><strong>Etapas com horários exatos</strong></div></div><p class="scope-note">Cada concretagem ocupa uma das posições P01–P04; a reserva permanece até o fim da cura. As etapas sem duração definida pela engenharia aparecem como pendentes. Estoque mínimo não altera o prazo padrão.</p></section>
+          <section class="card calendar-card" id="planningCalendarCard"><div class="calendar-toolbar"><h3 id="planningCalendarHeading">Calendário mensal</h3><div class="calendar-controls"><div class="segmented" role="group" aria-label="Visão do calendário"><button type="button" data-calendar-mode="month" aria-pressed="true">Mês</button><button type="button" data-calendar-mode="week" aria-pressed="false">Semana</button><button type="button" data-calendar-mode="gantt" aria-pressed="false">Gantt</button></div><div class="actions"><button class="btn" id="planningSettingsBtn" type="button">Semana padrão</button><button class="btn" id="planningOrderBtn" type="button">Simular pedidos</button><button class="btn" id="planningActivityBtn" type="button">Nova atividade</button><div class="month-control"><label for="planningAnchor" class="sr-only">Data de referência</label><input id="planningAnchor" type="date" /><button class="icon-btn" id="planningPrevious" type="button" aria-label="Período anterior">‹</button><button class="icon-btn" id="planningNextPeriod" type="button" aria-label="Próximo período">›</button></div></div></div></div><div class="planning-summary" id="planningCalendarSummary">Carregando datas, posições, pedidos e etapas.</div><div class="calendar-placeholder" id="planningCalendarState"><div><strong>Calendário pronto para receber a programação</strong><p>O calendário é carregado automaticamente ao abrir Planejamento.</p></div></div><div class="calendar-legend"><span><i class="work"></i> dia útil</span><span><i class="off"></i> sem concretagem</span><span><i class="activity"></i> atividade do calendário</span><span><i class="preparation"></i> preparação / posição ocupada</span><span><i class="casting"></i> concretagem / posição ocupada</span><span><i class="curing"></i> cura / não ocupa posição</span><span><i class="finish"></i> acabamento</span><span><i class="order-window"></i> período do pedido</span><span><i class="work-window"></i> período da obra</span><span><i class="quote"></i> orçamento selecionado: hipótese sem reserva</span></div></section>
         </div>
       </section>
-      <section class="content operations-view" id="operationsView" role="tabpanel" aria-labelledby="tabCadastros" hidden></section>
+      <section class="content operations-view" id="operationsView" role="tabpanel" aria-labelledby="tabPedidos" hidden></section>
     </main>
   </div>
   <div class="modal-backdrop" id="printModal" hidden>
@@ -151,14 +165,7 @@
       organizationId: '11111111-1111-4111-8111-111111111111'
     };
   </script>
-  <!-- Carregamento em camadas: transporte, repositórios, domínio e módulos de tela. -->
-  <script src="js/core/api.js?v=17"></script>
-  <script src="js/modules/label-emitter.js?v=1"></script>
-  <script src="js/repositories/planning-repository.js?v=1"></script>
-  <script src="js/repositories/operations-repository.js?v=2"></script>
-  <script src="js/domain/mold-compatibility.js?v=1"></script>
-  <script src="js/core/navigation.js?v=1"></script>
-  <script src="js/modules/production-calendar.js?v=10"></script>
-  <script src="js/modules/operations-admin.js?v=8"></script>
+  <!-- A composição e a ordem das áreas ficam centralizadas no ponto de entrada. -->
+  <script type="module" src="js/main.js?v=18"></script>
 </body>
 </html>

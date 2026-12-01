@@ -1,13 +1,14 @@
 /**
  * Planejamento linear PRELUX.
  *
- * A capacidade de concretagem é medida em posições ocupadas por dia útil.
- * O tempo informado no cadastro é mantido apenas como dado de referência.
+ * A concretagem respeita a disponibilidade física das posições e a soma dos
+ * minutos de cada unidade contra a capacidade do calendário. Cura e acabamento
+ * continuam como etapas separadas do trabalho ativo de concretagem.
  * O módulo é puro para permitir os mesmos cálculos nas Edge Functions e nos
  * testes Node.js.
  */
 
-import { buildProductionPhases } from "./production-phases.js";
+import { buildDailyProductionSteps } from "./production-phases.js";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 export const DEFAULT_POSITION_CODES = Object.freeze(["P01", "P02", "P03", "P04"]);
@@ -70,9 +71,13 @@ function integerValue(value, label, { minimum = 0, fallback = null } = {}) {
 }
 
 function normalizedCalendarDay(day) {
+  const rawCapacity = readField(day, "capacityMinutes", "capacity_minutes", null);
   return {
     date: normalizeDate(readField(day, "date", "date"), "dia do calendário"),
     isWorking: Boolean(readField(day, "isWorking", "is_working", false)),
+    capacityMinutes: rawCapacity == null
+      ? null
+      : integerValue(rawCapacity, "A capacidade diária em minutos", { minimum: 0 }),
   };
 }
 
@@ -80,13 +85,11 @@ function normalizedPosition(position) {
   const code = String(readField(position, "code", "code", "")).trim();
   const status = String(position?.status ?? "disponivel");
   if (!/^P0[1-4]$/.test(code)) throw new PlannerError(`Posição de molde inválida: ${code || "sem código"}.`);
-  const configurationKind = readField(position, "configurationKind", "configuration_kind");
-  const catalogCodes = [
-    readField(position, "bracoCatalogCode", "braco_catalog_code"),
-    readField(position, "leitoCatalogCode", "leito_catalog_code"),
-    readField(position, "lateralCatalogCode", "lateral_catalog_code"),
-  ].filter(Boolean).map((value) => String(value).trim());
-  return { code, status, configurationKind, catalogCodes };
+  return {
+    code,
+    status,
+    configurationKind: readField(position, "configurationKind", "configuration_kind"),
+  };
 }
 
 function normalizedItem(item, index) {
@@ -100,8 +103,8 @@ function normalizedItem(item, index) {
   );
   const productionMinutesPerUnit = integerValue(
     readField(item, "productionMinutesSnapshot", "production_minutes_snapshot", 0),
-    "O tempo de produção registrado",
-    { minimum: 0, fallback: 0 },
+    "O tempo de concretagem por unidade",
+    { minimum: 1 },
   );
   const rawRequiredMoldCodes = readField(item, "requiredMoldCodes", "required_mold_codes", []);
   const requiredMoldCodes = Array.isArray(rawRequiredMoldCodes)
@@ -127,14 +130,21 @@ function normalizedItem(item, index) {
   };
 }
 
+function itemHasMoldConfiguration(item) {
+  // Os moldes exigidos acompanham o item; não ficam gravados na posição.
+  const requiredCountByKind = { braco: 1, pilar: 2, viga: 2, placa: 0 };
+  const expectedCount = requiredCountByKind[item.pieceKind];
+  if (expectedCount === 0) return item.requiredMoldCodes.length === 0;
+  if (expectedCount !== undefined) return item.requiredMoldCodes.length === expectedCount;
+  return item.requiredMoldCodes.length > 0 || !item.requiresMoldConfig;
+}
+
 function positionCanProduce(position, item) {
+  // A posição é apenas o espaço físico. O planejador a associa ao pedido que
+  // contém os moldes exigidos quando encontra uma vaga livre.
   if (item.pieceKind === "placa") return position.configurationKind === "placa";
-  if (item.pieceKind === "braco" && position.configurationKind !== "braco") return false;
-  if (["pilar", "viga"].includes(item.pieceKind) && position.configurationKind !== "pilar_viga") return false;
-  if (!item.requiredMoldCodes.length) return !item.requiresMoldConfig;
-  const configured = [...position.catalogCodes].sort();
-  return configured.length === item.requiredMoldCodes.length &&
-    configured.every((code, index) => code === item.requiredMoldCodes[index]);
+  if (position.configurationKind === "placa") return false;
+  return itemHasMoldConfiguration(item);
 }
 
 function scheduleDate(schedule) {
@@ -195,6 +205,8 @@ function reserveExistingCapacity({
   positions,
   occupiedByDate,
   intervalsByPosition,
+  minutesUsedByDate,
+  calendarByDate,
   startDate,
   castHorizonEnd,
   conflicts,
@@ -206,6 +218,13 @@ function reserveExistingCapacity({
       readField(allocation, "scheduledDate", "scheduled_date"),
       "data da alocação existente",
     );
+    if (date >= startDate && date <= castHorizonEnd) {
+      const dayCapacity = calendarByDate.get(date)?.capacityMinutes;
+      const rawMinutes = readField(allocation, "productionMinutesSnapshot", "production_minutes_snapshot", 0);
+      const reservedMinutes = integerValue(rawMinutes, "Minutos da alocação existente", { minimum: 0, fallback: 0 });
+      const minutes = reservedMinutes > 0 ? reservedMinutes : dayCapacity ?? 0;
+      minutesUsedByDate.set(date, (minutesUsedByDate.get(date) || 0) + minutes);
+    }
     const code = String(readField(allocation, "positionCode", "position_code", "")).trim();
     if (!positions.some((position) => position.code === code)) {
       conflicts.push({ type: "position", date, positionCode: code || null, message: `Alocação existente aponta para posição inválida em ${date}.` });
@@ -241,6 +260,11 @@ function reserveExistingCapacity({
       { minimum: 1 },
     );
     const codes = requestedCodes.length ? requestedCodes.slice(0, quantity) : [];
+    const rawMinutes = readField(schedule, "plannedMinutes", "planned_minutes", 0);
+    const plannedMinutes = integerValue(rawMinutes, "Minutos já programados", { minimum: 0, fallback: 0 });
+    const dayCapacity = calendarByDate.get(date)?.capacityMinutes;
+    const minutes = plannedMinutes > 0 ? plannedMinutes : dayCapacity ?? 0;
+    minutesUsedByDate.set(date, (minutesUsedByDate.get(date) || 0) + minutes);
     let reserved = 0;
 
     for (const code of codes) {
@@ -314,14 +338,12 @@ export function planOrder({
     throw new PlannerError("O calendário não contém a data inicial solicitada.", 409);
   }
 
-  const positionList = positions
-    .map(normalizedPosition)
-    .filter((position) => position.status !== "em_manutencao")
-    .sort((a, b) => a.code.localeCompare(b.code));
-  if (!positionList.length) throw new PlannerError("Não há posição de molde disponível para programação.", 409);
-  if (new Set(positionList.map((position) => position.code)).size !== positionList.length) {
+  const allPositions = positions.map(normalizedPosition).sort((a, b) => a.code.localeCompare(b.code));
+  if (!allPositions.length) throw new PlannerError("As posições físicas ainda não foram cadastradas para programação.", 409);
+  if (new Set(allPositions.map((position) => position.code)).size !== allPositions.length) {
     throw new PlannerError("O catálogo contém posições de molde duplicadas.");
   }
+  const positionList = allPositions.filter((position) => position.status !== "em_manutencao");
 
   let effectiveStartDate = requestedStartDate;
   while (effectiveStartDate <= latestCalendarDate && !calendarByDate.get(effectiveStartDate)?.isWorking) {
@@ -343,22 +365,28 @@ export function planOrder({
   if (!normalizedItems.length) throw new PlannerError("O pedido precisa ter ao menos um item.");
 
   const conflicts = [];
-  const itemsWithoutPosition = normalizedItems.filter((item) => !positionList.some((position) => positionCanProduce(position, item)));
-  for (const item of itemsWithoutPosition) {
+  const itemsWithoutMoldConfiguration = normalizedItems.filter((item) => !itemHasMoldConfiguration(item));
+  const itemsWithoutCompatiblePosition = normalizedItems.filter((item) =>
+    itemHasMoldConfiguration(item) && !positionList.some((position) => positionCanProduce(position, item))
+  );
+  for (const item of itemsWithoutMoldConfiguration) {
     conflicts.push({
       type: "mold_configuration",
       pieceTypeId: item.pieceTypeId,
-      message: `Nenhuma posição tem a configuração de moldes cadastrada para ${item.code || item.name || "esta peça"}.`,
+      message: `Não há configuração de molde compatível cadastrada para ${item.code || item.name || "esta peça"}.`,
     });
   }
   const occupiedByDate = new Map();
   const intervalsByPosition = new Map();
+  const minutesUsedByDate = new Map();
   reserveExistingCapacity({
     existingSchedules,
     existingAllocations,
     positions: positionList,
     occupiedByDate,
     intervalsByPosition,
+    minutesUsedByDate,
+    calendarByDate,
     startDate: effectiveStartDate,
     castHorizonEnd,
     conflicts,
@@ -369,6 +397,7 @@ export function planOrder({
     .map((day) => day.date);
   const units = [];
   const itemPlans = [];
+  const capacityBlockedItemIds = new Set();
 
   for (const item of normalizedItems) {
     const itemUnits = [];
@@ -376,21 +405,48 @@ export function planOrder({
 
     for (const castDate of workingDates) {
       if (itemUnits.length >= item.quantity) break;
+      const dayCapacity = calendarByDate.get(castDate)?.capacityMinutes;
+      const usedMinutes = minutesUsedByDate.get(castDate) || 0;
+      if (dayCapacity !== null && dayCapacity !== undefined
+        && usedMinutes + item.productionMinutesPerUnit > dayCapacity) {
+        capacityBlockedItemIds.add(item.itemId);
+        continue;
+      }
+      const cureEndDate = addDays(castDate, item.curingDays);
+      const finishDate = nextWorkingDateAfter(cureEndDate, calendarByDate, latestCalendarDate);
+      if (!finishDate) continue;
       const phases = productionTiming
-        ? buildProductionPhases({ castDate, ...productionTiming })
+        ? buildDailyProductionSteps({
+          castDate,
+          finishDate,
+          calendarDays,
+          productionMinutes: item.productionMinutesPerUnit,
+          curingDays: item.curingDays,
+          timeZone: productionTiming.timeZone,
+          castStartTime: productionTiming.castStartTime,
+        })
         : null;
+      const cureStartDate = phases?.cureStartDate ?? addDays(castDate, 1);
       const occupied = occupiedByDate.get(castDate) || new Map();
       const freePositions = positionList.filter((position) =>
         !occupied.has(position.code) && positionCanProduce(position, item) &&
-        (!phases || !intervalOverlaps(intervalsByPosition, position.code, phases.occupiedFromAt, phases.occupiedUntilAt))
+        (!phases || !intervalOverlaps(
+          intervalsByPosition,
+          position.code,
+          phases.occupiedFromAt,
+          phases.occupiedUntilAt,
+        ))
       );
 
       for (const position of freePositions) {
         if (itemUnits.length >= item.quantity) break;
-        const cureStartDate = phases?.cureStartDate ?? addDays(castDate, 1);
-        const cureEndDate = phases?.cureEndDate ?? addDays(castDate, item.curingDays);
-        const finishDate = nextWorkingDateAfter(cureEndDate, calendarByDate, latestCalendarDate);
-        if (!finishDate) continue;
+        const currentUsedMinutes = minutesUsedByDate.get(castDate) || 0;
+        if (dayCapacity !== null && dayCapacity !== undefined
+          && currentUsedMinutes + item.productionMinutesPerUnit > dayCapacity) {
+          capacityBlockedItemIds.add(item.itemId);
+          break;
+        }
+        const castingMinutes = item.productionMinutesPerUnit;
 
         unitSequence += 1;
         const unit = {
@@ -405,7 +461,7 @@ export function planOrder({
           cureEndDate,
           finishDate,
           plannedEndDate: finishDate,
-          productionMinutesSnapshot: item.productionMinutesPerUnit,
+          productionMinutesSnapshot: castingMinutes,
           ...(phases ? {
             steps: phases.steps,
             occupiedFromAt: phases.occupiedFromAt,
@@ -419,11 +475,13 @@ export function planOrder({
           status: "planned",
           source: "current_order",
         }, conflicts);
+        minutesUsedByDate.set(castDate, (minutesUsedByDate.get(castDate) || 0) + castingMinutes);
         if (phases) addOccupiedInterval(intervalsByPosition, position.code, phases.occupiedFromAt, phases.occupiedUntilAt);
       }
     }
 
     const itemEndDates = itemUnits.map((unit) => unit.plannedEndDate).sort();
+    const plannedCastingMinutes = itemUnits.reduce((sum, unit) => sum + unit.productionMinutesSnapshot, 0);
     itemPlans.push({
       itemId: item.itemId,
       pieceTypeId: item.pieceTypeId,
@@ -432,10 +490,10 @@ export function planOrder({
       requestedQuantity: item.quantity,
       quantityToProduce: item.quantity,
       curingDays: item.curingDays,
-      productionMinutesPerUnit: item.productionMinutesPerUnit,
+      productionMinutesPerUnit: itemUnits[0]?.productionMinutesSnapshot ?? item.productionMinutesPerUnit,
       plannedQuantity: itemUnits.length,
       remainingQuantity: item.quantity - itemUnits.length,
-      plannedMinutes: itemUnits.length * item.productionMinutesPerUnit,
+      plannedMinutes: plannedCastingMinutes,
       plannedEndDate: itemEndDates.at(-1) ?? null,
       units: itemUnits,
     });
@@ -487,18 +545,44 @@ export function planOrder({
     });
   }
   if (totalRemainingQuantity > 0) {
+    const hasCompatiblePosition = itemsWithoutCompatiblePosition.length === 0 && positionList.length > 0;
+    const remainingItems = itemPlans.filter((plan) => plan.remainingQuantity > 0);
+    const itemWithoutAnyCapacityDay = remainingItems.some((plan) => {
+      const item = normalizedItems.find((candidate) => candidate.itemId === plan.itemId);
+      return item && !workingDates.some((date) => {
+        const capacity = calendarByDate.get(date)?.capacityMinutes;
+        return capacity == null || capacity >= item.productionMinutesPerUnit;
+      });
+    });
+    const capacityBlocked = itemWithoutAnyCapacityDay || remainingItems.some((item) => capacityBlockedItemIds.has(item.itemId));
     conflicts.push({
-      type: itemsWithoutPosition.length ? "mold_configuration" : "horizon",
+      type: itemsWithoutMoldConfiguration.length
+        ? "mold_configuration"
+        : !hasCompatiblePosition ? "position" : capacityBlocked ? "capacity" : "horizon",
       dueDate: due,
       suggestedDueDate: null,
       remainingQuantity: totalRemainingQuantity,
-      message: itemsWithoutPosition.length
-        ? `Há ${totalRemainingQuantity} unidade(s) sem posição com a configuração de moldes exigida; revise os moldes nas posições P01–P04.`
-        : `O horizonte não comporta ${totalRemainingQuantity} unidade(s); amplie o horizonte ou revise as posições disponíveis.`,
+      message: itemsWithoutMoldConfiguration.length
+        ? `Há ${totalRemainingQuantity} unidade(s) sem configuração de molde compatível; revise os moldes exigidos no cadastro da peça.`
+        : capacityBlocked
+          ? `A capacidade diária em minutos não comporta ${totalRemainingQuantity} unidade(s) ainda pendentes.`
+        : hasCompatiblePosition
+          ? `O horizonte não comporta ${totalRemainingQuantity} unidade(s); amplie o horizonte ou revise as posições disponíveis.`
+          : `Há ${totalRemainingQuantity} unidade(s) aguardando posição física adequada; confira a disponibilidade das posições.`,
     });
   }
 
   const totalPlannedMinutes = units.reduce((sum, unit) => sum + unit.productionMinutesSnapshot, 0);
+  const dailyCapacityUsage = [...minutesUsedByDate]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([date, minutesUsed]) => ({
+      date,
+      minutesUsed,
+      capacityMinutes: calendarByDate.get(date)?.capacityMinutes ?? null,
+      remainingMinutes: calendarByDate.get(date)?.capacityMinutes == null
+        ? null
+        : Math.max(0, calendarByDate.get(date).capacityMinutes - minutesUsed),
+    }));
   const feasible = totalRemainingQuantity === 0 && dueMet && !conflicts.some((item) =>
     item.type === "capacity" || item.type === "position" || item.type === "mold_configuration"
   );
@@ -517,6 +601,7 @@ export function planOrder({
     suggestedDueDate: dueMet ? null : plannedEndDate,
     workingDays: workingDates.length,
     capacityPerWorkingDay: positionList.length,
+    dailyCapacityUsage,
     totalRequestedQuantity,
     totalToProduce: totalRequestedQuantity,
     totalPlannedQuantity,

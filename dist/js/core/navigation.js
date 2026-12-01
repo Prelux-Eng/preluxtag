@@ -1,40 +1,45 @@
 /*
- * Navegação principal da aplicação.
- *
- * Este módulo possui o único código que alterna as três áreas da interface.
- * Ao abrir uma área, publica um evento para que o módulo correspondente possa
- * carregar ou atualizar seus dados sem criar dependência direta entre telas.
+ * Navega entre Pedido, Engenharia, Projeto, Produzir, Planejamento e Etiquetas.
+ * As quatro primeiras abas compartilham o módulo de operações com etapas próprias.
  */
-(function attachNavigation(global) {
-  const tabs = [...document.querySelectorAll('.nav [role="tab"][data-view]')];
-  const panels = {
-    etiquetas: document.getElementById("etiquetasView"),
-    planejamento: document.getElementById("planningView"),
-    cadastros: document.getElementById("operationsView"),
+export function initializeNavigation() {
+  const tabs = [...document.querySelectorAll(".nav [role=tab][data-view]")];
+  const tabList = tabs[0]?.closest("[role=tablist]");
+  const compactNavigation = window.matchMedia("(max-width: 1100px)");
+  const updateOrientation = () => {
+    tabList?.setAttribute("aria-orientation", compactNavigation.matches ? "horizontal" : "vertical");
   };
-  const pageDetails = {
-    etiquetas: {
-      title: "Etiquetas",
-      description: "Identificação e rastreabilidade de peças pré-moldadas",
-    },
-    planejamento: {
-      title: "Planejamento",
-      description: "Acompanhe pedidos, obras, capacidade e etapas de produção",
-    },
-    cadastros: {
-      title: "Cadastros de produção",
-      description: "Gerencie obras, pedidos, peças, moldes e posições",
-    },
+  const operationsPanel = document.getElementById("operationsView");
+  const operationStages = {
+    pedidos: "orders",
+    engenharia: "engineering",
+    projeto: "projects",
+    produzir: "produzir",
+  };
+  const panels = {
+    ...Object.fromEntries(Object.keys(operationStages).map((view) => [view, operationsPanel])),
+    planejamento: document.getElementById("planningView"),
+    etiquetas: document.getElementById("etiquetasView"),
+  };
+  const pageTitles = {
+    pedidos: "Pedidos",
+    engenharia: "Engenharia",
+    projeto: "Projeto",
+    produzir: "Produzir",
+    planejamento: "Planejamento",
+    etiquetas: "Etiquetas",
   };
   const openEvents = {
     planejamento: "prelux:planning:open",
-    cadastros: "prelux:operations:open",
+    etiquetas: "prelux:labels:open",
+    ...Object.fromEntries(Object.keys(operationStages).map((view) => [view, "prelux:operations:open"])),
   };
 
-  function activate(view, { focusTab = false } = {}) {
-    if (!panels[view] || !tabs.some((tab) => tab.dataset.view === view)) return;
+  updateOrientation();
+  compactNavigation.addEventListener("change", updateOrientation);
 
-    // Atualiza estado visual e semântico da aba e do painel correspondente.
+  function activate(view, { focusTab = false, detail } = {}) {
+    if (!panels[view] || !tabs.some((tab) => tab.dataset.view === view)) return;
     tabs.forEach((tab) => {
       const selected = tab.dataset.view === view;
       tab.classList.toggle("active", selected);
@@ -42,16 +47,22 @@
       tab.tabIndex = selected ? 0 : -1;
       if (selected && focusTab) tab.focus();
     });
-    Object.entries(panels).forEach(([name, panel]) => { panel.hidden = name !== view; });
-
-    const details = pageDetails[view];
-    document.getElementById("pageTitle").textContent = details.title;
-    document.getElementById("pageDescription").textContent = details.description;
-    document.title = `PRELUX · ${details.title}`;
-    global.scrollTo({ top: 0, behavior: "smooth" });
-
-    // O módulo da área reage ao evento e decide se precisa buscar dados.
-    if (openEvents[view]) global.dispatchEvent(new CustomEvent(openEvents[view]));
+    const selectedPanel = panels[view];
+    new Set(Object.values(panels)).forEach((panel) => { panel.hidden = panel !== selectedPanel; });
+    const title = pageTitles[view];
+    const selectedTab = tabs.find((tab) => tab.dataset.view === view);
+    selectedPanel.setAttribute("aria-labelledby", selectedTab.id);
+    selectedPanel.setAttribute("aria-label", title);
+    document.getElementById("pageTitle").textContent = title;
+    document.title = "PRELUX · " + title;
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    if (openEvents[view]) {
+      const eventDetail = operationStages[view]
+        ? { ...(detail || {}), stage: operationStages[view] }
+        : detail;
+      const options = eventDetail === undefined ? undefined : { detail: eventDetail };
+      window.dispatchEvent(new CustomEvent(openEvents[view], options));
+    }
   }
 
   tabs.forEach((tab) => {
@@ -64,12 +75,10 @@
       else if (event.key === "Home") nextIndex = 0;
       else if (event.key === "End") nextIndex = tabs.length - 1;
       else return;
-
       event.preventDefault();
       activate(tabs[nextIndex].dataset.view, { focusTab: true });
     });
   });
 
-  // API pequena para botões de outras telas navegarem sem conhecer o DOM.
-  global.PRELUX_NAV = Object.freeze({ open: (view) => activate(view) });
-})(window);
+  return Object.freeze({ open: (view, options) => activate(view, options) });
+}
