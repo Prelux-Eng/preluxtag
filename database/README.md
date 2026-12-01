@@ -1,14 +1,11 @@
-# Banco PRELUX · planejamento e cadastros operacionais
+# Banco PRELUX · schema e regras
 
-O banco atual é de uma unidade produtiva PRELUX. A partir da migração 006, o
-planejamento de concretagem usa quatro posições físicas por dia útil; os minutos
-permanecem somente como dado de registro nas programações legadas.
+O sistema usa Supabase/PostgreSQL. As mudanças de schema são incrementais e
+preservam as tabelas de catálogo, pedido, produção e posição que já existem.
 
-## Aplicação no Supabase
+## Ordem das migrations
 
-Em uma instalação nova, execute os arquivos na ordem abaixo pelo SQL Editor do
-Supabase. Os scripts ficam em `database/` e não são descobertos automaticamente
-por `supabase db push`.
+Em uma instalação nova, aplique os arquivos em ordem:
 
 1. `001_initial_schema.sql`
 2. `002_stage2_functions.sql`
@@ -18,105 +15,203 @@ por `supabase db push`.
 6. `006_position_based_planning.sql`
 7. `007_stage4_piece_catalog_positions.sql`
 8. `008_stage5_work_order_inheritance.sql`
-9. `009_fabio2_foundation.sql` (rascunho da Etapa 5, ainda não aplicado)
+9. `009_fabio2_foundation.sql`
+10. `010_remove_composed_geometry.sql`
+11. `011_order_first_item_flow.sql`
+12. `012_order_driven_position_allocation.sql`
+13. `013_process_stage_timing.sql`
+14. `014_order_approval_timestamp.sql`
+15. `supabase/migrations/20261112173505_stage4_order_item_plate_support.sql`
+16. `supabase/migrations/20261112184304_stage5_transactional_factory_plan.sql`
+17. `supabase/migrations/20261113115042_stage5_form_state_and_closed_orders.sql`
+18. `supabase/migrations/20261113123225_stage5_ignore_cancelled_form_history.sql`
+19. `supabase/migrations/20261113165527_order_completed_piece_ready.sql`
+20. `supabase/migrations/20261113170020_ready_unit_protection.sql`
+21. `supabase/migrations/20261113171705_order_production_labels.sql`
+22. `supabase/migrations/20261116172838_delete_operation_records.sql`
+23. `supabase/migrations/20261116180117_withdraw_production_unit.sql`
+24. `supabase/migrations/20261116180240_fix_withdraw_production_unit_uuid.sql`
+25. `supabase/migrations/20261116180601_preserve_withdrawn_cast_reservations.sql`
+26. `supabase/migrations/20261117123206_delete_order_with_history.sql`
+27. `supabase/migrations/20261117144307_engineering_parameter_versions.sql`
+28. `supabase/migrations/20261117144318_idempotent_plan_confirmation.sql`
+29. `supabase/migrations/20261117144324_label_versions_and_print_audit.sql`
+30. `supabase/migrations/20261118112946_use_casting_minutes_capacity.sql`
+31. `supabase/migrations/20261126122132_auto_work_piece_numbers.sql`
+32. `supabase/migrations/20261127171528_allow_work_client_update.sql`
+33. `supabase/migrations/20261127173940_random_order_numbers.sql`
 
-Em uma instalação que já aplicou 001–005, execute `006_position_based_planning.sql`.
-Ela cria P01–P04, ordens unitárias, alocações por posição, ajustes manuais de
-prazo e mantém `production_schedules` como resumo compatível com a tela atual.
-Em seguida, aplique `007_stage4_piece_catalog_positions.sql` para incluir os
-catálogos fixos, dimensões X/Y/Z, requisitos de molde por peça e configuração
-das quatro posições. Após a migração, publique a Edge Function
-`operations-admin` atualizada para habilitar os novos formulários e o vínculo
-de compatibilidade com o planejador.
+O Supabase ativo contém a estrutura descrita até a migration 033. A 012 atualiza a regra de
+alocação das posições; a 013 ajusta a carga legada de concretagem. A 014
+registra a ordem de aprovação para a simulação. Os arquivos ficam em `database/` e não são executados
+automaticamente pelo `supabase db push`.
 
-O script cria a organização inicial com o ID:
+As migrations 027 e 028 foram aplicadas ao Supabase ativo. A 027 cria a
+configuração versionada de Engenharia com os parâmetros aprovados e liga cada
+pedido aprovado à versão usada. A 028 grava recibos idempotentes somente nas
+confirmações explícitas do Planejamento; simulações continuam sem escrita.
+Os scripts `database/015` e `database/016` são cópias de leitura dessas
+migrations, cuja fonte aplicável fica em `supabase/migrations/`.
 
-`11111111-1111-4111-8111-111111111111`
+A migration 031 cria duas sequências PostgreSQL para novos cadastros: obra com
+6 dígitos (`000001`) e peça com 7 dígitos (`0000001`). Os identificadores
+antigos permanecem intactos. A função de cadastro reserva o próximo número
+antes de gravar; uma tentativa que falhe pode deixar um intervalo na sequência.
 
-Esse valor deve ser configurado como `PRELUX_ORGANIZATION_ID` nas Edge Functions. O `SUPABASE_SERVICE_ROLE_KEY` deve ficar apenas no ambiente do Supabase; nunca deve ser colocado no HTML, no PWA ou no aplicativo mobile.
+A migration 033 passa a criar automaticamente números aleatórios no formato
+`PED-XXXX-XXXX` para pedidos novos. Os códigos usam caracteres sem ambiguidade,
+são únicos por unidade e permanecem imutáveis depois da criação. Os pedidos já
+cadastrados mantêm seus números antigos.
 
-As tabelas estão protegidas por RLS sem policies públicas. Portanto, o navegador não fala diretamente com o banco: ele chama as Edge Functions, que validam o payload e usam a chave administrativa somente no servidor.
+A 022 introduz a exclusão de cadastros sem dependências históricas. A 026
+permite apagar pedidos em qualquer etapa: itens, produção, etiquetas e demais
+vínculos são guardados em auditoria; as posições já usadas permanecem no
+histórico do Planejamento. Peças de catálogo usadas e formas com preparação ou
+alocação seguem protegidas.
+As migrations 023–024 permitem retirar uma unidade planejada ou em produção,
+reduzem a quantidade do item e guardam as etapas executadas. A última unidade
+remove o item e registra seu estado completo em auditoria; um evento independente
+preserva a forma montada na posição.
+A 025 mantém a ocupação do dia de concretagem na fila após retirar a última
+unidade, impedindo que a posição seja oferecida novamente naquele período.
 
-Regras legadas da migração 004: a preparação do molde era de sete dias corridos e só podia ser aprovada após limpeza, desmoldante e montagem. A migration 009 propõe cinco dias úteis segundo `calendar_days` e ajusta o valor `preparation_days` das formas já cadastradas de 7 para 5. Ela também preenche rótulos de medidas nas linhas existentes do histórico de posições. Não aplique 009 antes de publicar junto o fluxo de tela e serviço atualizado.
+A Etapa 4 foi gerada pelo Supabase CLI no diretório padrão
+`supabase/migrations/`. Ela atualiza apenas a RPC existente de inclusão de
+itens: placa não exige molde e orçamento não conserva reservas. Aplique-a após
+as migrations 001–014 ao recriar o schema.
 
-A migração 006 originalmente persistia datas de planejamento também em `orders`.
-A migration 009 propõe que o planejamento grave suas datas em `production_orders`
-e `allocations`, mantendo os campos do pedido como dados da entrada. O resumo
-`v_order_progress` passa a derivar as datas das ordens unitárias.
+## Etapa 5 — confirmação do Planejamento
 
-O cadastro de tipo de peça mantém X/Y/Z e os cálculos existentes de volume e
-peso para braço, pilar e viga. A migration 009 adiciona etapas com horários
-exatos a `production_order_steps`; os tempos aprovados são 120 minutos para
-concretagem e 12 horas para cura. Acabamento, inspeção e liberação ainda precisam
-de durações definidas pela engenharia para o planejador calcular a liberação
-final.
+A Etapa 5 adiciona uma revisão otimista do cenário e uma RPC transacional. A
+Edge Function recalcula a fila no servidor; a confirmação aprova os orçamentos
+selecionados e grava a fila no mesmo commit. Se os dados mudarem depois da
+prévia, a revisão rejeita a confirmação e a tela deve simular novamente.
 
-O catálogo fixo da Etapa 4 contém LEITO 20, 25, 30, 35, 40, 50, 60 cm;
-LATERAL 25, 30, 40, 50, 60 cm; e BRAÇO 25x35, 25x52, 30x60 cm. Peças Braço
-selecionam um molde BRAÇO. Peças Pilar e Viga selecionam um LEITO e um LATERAL.
-Cada posição recebe uma configuração de braço ou um par leito/lateral. A posição
-`placa` é uma bancada plana sem forma vinculada. O planejador só aloca peça em
-configuração compatível; uma configuração não pode mudar enquanto houver
-produção planejada ou em andamento vinculada à posição.
+Somente reservas ainda planejadas de pedidos sem produção iniciada são
+substituídas. Produção iniciada, concluída ou refugadas e suas etapas são
+preservadas. Uma posição fica ocupada durante os cinco dias úteis de preparação,
+quando necessária, e durante a concretagem de um dia útil; a cura de dois dias
+corridos ocorre fora da posição. Quantidades sem vaga continuam aguardando.
 
-O setup para trocar a configuração de uma posição não foi informado e não entra
-no prazo calculado. A preparação de cinco dias úteis usa o calendário existente.
+A migration corretiva guarda `allocations.mold_catalog_codes` como retrato da
+forma usada. A última concretagem concluída mantém essa forma pronta para
+reuso na posição; **Desmontar forma** encerra esse estado quando não há unidade
+reservada. Trocar a posição para bancada de placa também encerra o reuso.
+Pedidos com início antigo começam a programação física no dia atual da unidade,
+sem alterar a data original usada no prazo. Reconstruir a fila preserva as
+datas de pedidos encerrados.
 
-## Etapa 5 · fundação Fábio II (migration 009 em revisão)
+`factory_plan_revisions` tem RLS habilitado e sem políticas públicas. A leitura
+da revisão e a RPC `commit_factory_simulation` são exclusivas do `service_role`,
+usado nas Edge Functions. A rota antiga `commit-order-plan` não grava mais
+programações.
 
-A etapa reaproveita `works`, `orders`, `order_items`, `piece_types`, `mold_catalog`,
-`piece_type_molds`, `mold_positions`, `production_orders` e `allocations`. Não
-recria nem renomeia essas tabelas; a migration 009 só altera os pontos descritos
-acima e adiciona tabelas para projeto, constantes e etapas. O diagrama e as
-chaves relevantes estão em [`ER.md`](ER.md).
+## Peça pronta e pedido concluído
 
-As migrations anteriores já herdam cliente e data de início da obra no pedido.
-Pedido sem obra continua aceitando cliente e data informados manualmente.
+Na tela **Pedidos → Produzir**, o operador confirma as etapas de cada unidade na
+sequência planejada. A função `complete_production_step` grava a conclusão da
+etapa e libera a posição depois da concretagem. Uma unidade passa a **Pronta**
+quando preparação (se houver), concretagem, cura e acabamento estão concluídos.
+O pedido passa automaticamente a **Concluído** quando cada item tem exatamente
+sua quantidade solicitada de unidades prontas. Um pedido vazio não pode ser
+concluído. As duas mudanças ocorrem na mesma transação; o banco também impede
+marcar diretamente uma unidade como pronta ou um pedido como concluído antes
+dessas condições. Unidades prontas continuam protegidas contra replanejamento
+e exclusão do item.
 
-As sugestões vêm do catálogo existente: as opções fixas de BRAÇO e todas as
-combinações LEITO × LATERAL para pilar e viga. A migration 009 mantém o vínculo
-em `piece_type_molds`, adiciona `placa` como tipo de peça e posição de bancada,
-cria os registros de projeto/seções ligados a pedidos/itens, registra etapas de
-produção com horários e guarda constantes por organização. Não cria catálogo
-paralelo de formas nem altera as funções atuais de volume e peso. O peso da
-placa usa X×Y como área, Z como espessura e a mesma densidade fixa de 2,5 t/m³
-do cálculo atual de volume e peso das peças existentes.
+Ao concluir o pedido, a trigger cria uma linha de `production_labels` para cada
+unidade pronta. `production_order_id` é a chave única: atualizar o pedido de
+novo não duplica etiquetas. ID, cliente e observações impressas ficam salvos
+como retrato do pedido e da peça no momento da conclusão. A tabela tem RLS
+ativa, sem acesso direto para `anon` ou `authenticated`; a Edge Function lê os
+registros com `service_role`. As caixas de liberação/reparo/bloqueio do modelo
+impresso permanecem para conferência manual.
 
-Os prazos de preparação permanecem no campo existente `molds.preparation_days`;
-a proposta fixa esse valor em cinco dias úteis e usa `calendar_days` para achar a
-data de conclusão.
+A migration 027 acrescenta `version_number` ao retrato atual e copia cada
+etiqueta existente como versão 1 em `production_label_versions`. Uma nova
+versão só é gravada quando `ensure_order_labels` encontra conteúdo diferente;
+repetições idênticas continuam idempotentes. Downloads PNG, ZIP e pedidos de
+impressão das etiquetas de produção passam pela Edge Function, que exige o nome
+autodeclarado do operador e grava um evento por unidade em
+`production_label_print_events`. A chave da solicitação evita eventos
+duplicados em uma repetição de rede. O evento registra o pedido de emissão e
+não confirma que uma impressora física concluiu o trabalho. O nome não é uma
+identidade autenticada: o sistema permanece sem login.
+Se um pedido for removido pela RPC de exclusão com auditoria, as versões e os
+eventos são incluídos no histórico arquivado antes de remover as unidades.
 
-Como premissa de engenharia, uma seção maciça retangular de braço resulta em
-218,75 kg/m para 25×35 cm, 325 kg/m para 25×52 cm e 450 kg/m para 30×60 cm,
-usando 2,5 t/m³. O peso efetivo da peça continua dependendo do comprimento Z
-cadastrado e da fórmula existente.
+## Moldes e posições
 
-O planejador grava concretagem e cura em `production_order_steps` com horários
-exatos, usa 120 minutos para concretagem e 12 horas para cura, e mantém a posição
-reservada até o fim da cura. O horário padrão é 08:00 no fuso da organização
-(`calculation_constants.casting_start_hour`); ajuste-o para o início real do
-turno antes de aplicar a migration se a fábrica começar em outro horário.
-Acabamento, inspeção e liberação aparecem como etapas pendentes enquanto suas
-durações não forem definidas.
+`mold_catalog` é o catálogo global de medidas BRAÇO, LEITO e LATERAL.
+`piece_type_molds` guarda os códigos exigidos por cada tipo de peça.
 
-O cadastro de projeto chama `save_engineering_project_structure` para gravar o
-projeto, as seções e a distribuição dos itens em uma transação. A RPC confere
-que cada item pertence ao pedido escolhido e que a soma não ultrapassa a
-quantidade pedida. Somente `service_role` pode executá-la.
+- Braço: X × Z localiza o molde fixo BRAÇO correspondente; Y é o comprimento.
+- Pilar e viga: X localiza o LEITO; Z localiza a LATERAL; Y é o comprimento.
+- Z é a espessura usada no cálculo dimensional já existente.
+- `piece_mold_combinations` lista as opções válidas do catálogo; os pares não
+  são duplicados como moldes físicos.
 
-As tabelas novas continuam com RLS ligado, sem policies para acesso anônimo;
-somente as Edge Functions com `service_role` acessam os dados. Sem login, a
-aplicação ainda depende da organização fixa configurada no servidor e não tem
-isolamento multi-organização por usuário. As Edge Functions públicas continuam
-sendo a fronteira de acesso e precisam validar organização e payload.
+`mold_positions` representa os quatro espaços físicos P01–P04. Uma posição não
+fica presa a uma configuração de forma: o item do pedido determina as formas e
+o planejador associa o item à posição livre durante o período reservado. Uma
+posição fica indisponível enquanto estiver em manutenção ou ocupada por outra
+alocação no mesmo intervalo. A exceção é a posição marcada como bancada plana,
+reservada para produzir placas sem forma. A gravação da posição mantém status,
+observações e, quando necessário, essa marca de bancada; os antigos códigos de
+forma ficam no schema por compatibilidade e histórico.
 
-**A migration 009 e a integração da Etapa 5 estão no repositório/branch de
-revisão. Não execute a migration nem publique as Edge Functions no projeto
-Supabase ativo nesta etapa.** A
-ferramenta Supabase CLI não está instalada neste ambiente, por isso o arquivo
-segue a convenção `database/001–008` existente; ele não fica em
-`supabase/migrations/` e não é executado automaticamente por `db push`.
+Nesta etapa, a alocação associa códigos do catálogo ao item e à posição, sem
+reservar uma instância física específica de `molds.id`. O cadastro físico de
+moldes continua separado do catálogo de medidas.
 
-A regra para rejeitar o status legado `concluido` não é validada contra linhas
-históricas: pedidos já concluídos continuam preservados na base e precisam
-receber um status vigente antes de serem editados.
+## Produção e planejamento
+
+`production_orders` representa cada unidade do item. `production_order_steps`
+guarda etapas e horários exatos; `allocations` reserva a posição desde o início
+da preparação (se necessária) até o fim da concretagem. A cura ocorre fora da
+posição. A validação no banco confere os moldes, impede concretagens duplicadas
+no mesmo dia e bloqueia intervalos sobrepostos.
+
+O catálogo já guarda `production_minutes_per_unit`; o snapshot do item e de cada
+unidade define a duração ativa da concretagem. O simulador soma esses minutos
+contra a capacidade diária do calendário e usa o snapshot para calcular o fim
+exato da concretagem. Cura por dois dias corridos e acabamento por um turno útil
+continuam como etapas separadas. A regra de uma concretagem por posição/dia e o
+teto diário de concretagens da Engenharia também continuam valendo.
+
+Pedidos em orçamento são entradas da simulação sem gravação de reserva. Na
+confirmação, os orçamentos selecionados são aprovados junto com a fila recalculada.
+Uma quantidade sem vaga pode continuar aguardando posição.
+
+`orders.work_id` é opcional. Quando há obra, os pedidos herdam o cliente e a
+data de início. Alterar o cliente da obra sincroniza os pedidos vinculados,
+mesmo que já estejam em produção; alterar a data de início continua bloqueado
+depois que a produção começa. Sem obra, cliente e início são informados no pedido.
+O fluxo sem login continua usando Edge Functions públicas com `service_role`
+somente no servidor; RLS não concede escrita direta ao navegador.
+
+## Aplicação de migrations
+
+Leia cada migration completa antes de aplicá-la ao projeto ativo. Para a base
+PRELUX em uso, aplique somente migrations que ainda não aparecem no histórico do
+Supabase. Preserve pedidos, catálogo, posições, produção e histórico existentes.
+
+O identificador inicial da organização de PRELUX é
+`11111111-1111-4111-8111-111111111111`. Configure-o no servidor como
+`PRELUX_ORGANIZATION_ID`. A chave `SUPABASE_SERVICE_ROLE_KEY` nunca deve ser
+incluída no front-end nem em arquivos versionados.
+
+## Nova reestruturação · Etapa 2
+
+As migrations 027–029 já constam no histórico do Supabase ativo. Elas criam
+versões dos parâmetros de Engenharia, recibos idempotentes de confirmação e
+versionamento/auditoria das etiquetas, sem apagar registros operacionais.
+
+A migration `supabase/migrations/20261118112946_use_casting_minutes_capacity.sql`
+(espelhada em `database/017_use_casting_minutes_capacity.sql`) acrescenta o
+snapshot de minutos ao histórico de unidades retiradas e valida o total diário
+de `production_schedules.planned_minutes` contra o calendário. Também impede
+reduzir a capacidade de um dia abaixo de minutos já programados. Ela foi
+aplicada ao Supabase ativo; as funções `simulate-production` v10,
+`confirm-production-plan` v8 e `plan-order` v5 foram publicadas com validação
+JWT habilitada.
