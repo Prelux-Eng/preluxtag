@@ -1,20 +1,20 @@
-# PRELUX — Emissor de Etiquetas
+# PRELUX — Pedidos, Planejamento e Etiquetas
 
-Aplicação PWA para emissão de etiquetas e apoio ao planejamento operacional da PRELUX. O front-end é servido como site estático; os dados e as operações de produção usam Supabase (PostgreSQL e Edge Functions).
+Aplicação PWA da PRELUX para conduzir pedidos, planejamento e etiquetas de produção. A primeira etapa funciona sem login. O front-end é servido como site estático; os dados e as operações de produção usam Supabase (PostgreSQL e Edge Functions).
 
-Site publicado: [prelux-emissor-etiquetas.openbat65.chatgpt.site](https://prelux-emissor-etiquetas.openbat65.chatgpt.site/).
+Site publicado: [PRELUX Etiquetas](https://prelux-emissor-etiquetas.glaubertmiranda15.chatgpt.site/).
 
 ## Estrutura
 
-- `dist/` — aplicação web estática publicada pelo Site.
+- `dist/` — aplicação web estática publicada pelo Site. O navegador usa módulos ES sem framework ou etapa de compilação.
 - `database/` — scripts SQL incrementais e diagrama do schema.
 - `supabase/functions/` — Edge Functions e módulos compartilhados do backend.
 - `backend/` — configuração e documentação operacional do Supabase.
-- `tests/` — testes existentes do planejador puro.
+- `tests/` — testes dos domínios puros de Projeto, Engenharia e planejamento.
 - `package.json` — comandos Node.js do projeto.
-- `docs/ARCHITECTURE.md` — mapa dos módulos, padrões aplicados e fluxo dos dados.
+- `docs/ARCHITECTURE.md` — mapa da arquitetura, responsabilidades e fluxo dos dados.
 
-Para entender a organização do front-end e o caminho entre navegador, Edge Functions e banco, comece por [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+O código do navegador começa em `dist/js/main.js`. A navegação tem duas áreas: **PEDIDOS** e **PLANEJAMENTO**. PEDIDOS contém **Pedido → Engenharia → Projeto → Produzir → Etiquetas** e o subtópico **Cadastro** (obras, peças, formas e posições). Ao concluir todas as unidades do pedido, o banco gera uma etiqueta para cada peça. As etiquetas de produção têm versões de conteúdo e registro das solicitações de PNG, ZIP e impressão; o responsável é autodeclarado porque o sistema continua sem login. O editor de etiquetas avulsas continua disponível dentro de Pedidos, com histórico local. Para entender o caminho entre navegador, Edge Functions e banco, consulte [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 Este repositório contém código e scripts de schema; não contém exportação de registros de produção. Os arquivos de ambiente reais, chaves e credenciais não devem ser versionados.
 
@@ -26,16 +26,31 @@ O projeto não exige dependências npm para os arquivos estáticos. Node.js é u
 npm test
 ```
 
-Para visualizar o PWA localmente, sirva a pasta `dist/` por um servidor HTTP estático. A configuração do backend e as chaves públicas do cliente dependem do ambiente Supabase associado.
+Para visualizar o PWA localmente, não abra `dist/index.html` diretamente. Os módulos ES e o service worker precisam de HTTP. Na raiz do repositório, execute:
+
+```bash
+npm start
+```
+
+Se o comando `npm` não estiver disponível, execute `node scripts/serve.mjs`. Depois, acesse `http://127.0.0.1:4173`. O servidor usa apenas Node.js e arquivos da pasta `dist/`; não instala dependências. A configuração do backend e a chave pública do cliente continuam dependentes do ambiente Supabase associado.
 
 ## Supabase
 
 Consulte [`database/README.md`](database/README.md) para a ordem das migrações e [`backend/README.md`](backend/README.md) para publicação das Edge Functions.
+Para decisões e pendências da Etapa 5, consulte [`docs/FABIO_II_ETAPA5_REVISAO.md`](docs/FABIO_II_ETAPA5_REVISAO.md).
+O inventário atualizado das cinco interfaces, da marca e do schema está em [`docs/ETAPA1_INVENTARIO_ATUALIZADO.md`](docs/ETAPA1_INVENTARIO_ATUALIZADO.md). O relatório anterior [`docs/ETAPA1_INVENTARIO_REESTRUTURACAO.md`](docs/ETAPA1_INVENTARIO_REESTRUTURACAO.md) foi mantido como histórico. A implementação da Engenharia está em [`docs/ETAPA2_ENGENHARIA.md`](docs/ETAPA2_ENGENHARIA.md).
+O fluxo de simulação e confirmação da fila está em [`docs/ETAPA5_CONFIRMACAO_PLANO.md`](docs/ETAPA5_CONFIRMACAO_PLANO.md).
+O motor de simulação da Etapa 2 e sua API somente de leitura estão documentados em [`docs/ETAPA2_MOTOR_SIMULACAO.md`](docs/ETAPA2_MOTOR_SIMULACAO.md).
+O calendário de previsão da Etapa 3 está documentado em [`docs/ETAPA3_CALENDARIO.md`](docs/ETAPA3_CALENDARIO.md).
+O domínio Projeto e a integração local dos parâmetros versionados de Engenharia estão em [`docs/ETAPA3_PROJETO.md`](docs/ETAPA3_PROJETO.md).
+A simulação sem gravação e a confirmação idempotente estão em [`docs/ETAPA4_SIMULACAO_CONFIRMADA.md`](docs/ETAPA4_SIMULACAO_CONFIRMADA.md).
+O fechamento da Etapa 5, incluindo o versionamento das etiquetas e o registro de reimpressões, está em [`docs/ETAPA5_ETIQUETAS.md`](docs/ETAPA5_ETIQUETAS.md).
 
-- Em uma instalação nova, aplique os scripts `database/001` a `database/008` na ordem descrita.
-- O projeto Supabase em uso já contém o schema da etapa 8. Não reaplique migrações anteriores sobre ele.
-- A etapa 8 herda cliente e data da obra para pedidos vinculados, e disponibiliza as combinações de molde: BRAÇO fixo; LEITO × LATERAL para Pilar e Viga.
+- Em uma instalação nova, aplique os scripts `database/001` a `database/014` na ordem descrita.
+- O projeto Supabase em uso contém a estrutura até a migration 029. As posições são espaços físicos que recebem os moldes exigidos por cada pedido.
+- Pedidos com obra herdam cliente e início; sem obra, os dados são informados no pedido. BRAÇO usa X × Z; Pilar e Viga usam LEITO para X e LATERAL para Z, com Y como comprimento.
 - Volume e peso seguem calculados pela lógica existente no site.
+- As migrations `database/009_fabio2_foundation.sql` a `database/014_order_approval_timestamp.sql` fazem parte do schema ativo do Supabase.
 
 A `SUPABASE_SERVICE_ROLE_KEY` pertence somente ao ambiente das Edge Functions. Nunca a coloque no front-end, em um arquivo `.env` versionado, no GitHub ou em aplicativos distribuídos.
 

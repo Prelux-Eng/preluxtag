@@ -5,17 +5,34 @@
  */
 import { getServerConfig } from "../_shared/env.js";
 import { ensurePost, handleError, json, readJson } from "../_shared/http.js";
-import { buildPlanningQueue, findWorkingDayCompletionDate, OrderPlanningError } from "../_shared/order-planning.js";
+import { findWorkingDayCompletionDate } from "../_shared/order-planning.js";
+import { simulateAndPersistFactoryDeadlines } from "../_shared/factory-plan-service.js";
 import { calculatePieceMetrics } from "../_shared/piece-metrics.js";
 import { calculatePlateMetrics } from "../_shared/plate-metrics.js";
+import { getCurrentEngineeringParameters } from "../_shared/engineering-service.js";
+import { formatPieceDetails, formatPieceName } from "../_shared/piece-naming.js";
+import { addOrderPieceItem, createOrderHeader, createOrderPieceRegistration } from "../_shared/registration-service.js";
+import { nextRegistrationCode } from "../_shared/registration-codes.js";
 import { createAdminClient } from "../_shared/supabaseClient.js";
 
 const WORK_STATUSES = new Set(["planejamento", "ativa", "concluida", "cancelada"]);
-const ORDER_STATUSES = new Set(["orcamento", "aprovado", "em_producao", "entregue", "atrasado", "cancelado"]);
+const ORDER_STATUSES = new Set(["orcamento", "aprovado", "em_producao", "concluido", "entregue", "atrasado", "cancelado"]);
 const MOLD_STATUSES = new Set(["ativo", "manutencao", "bloqueado", "retirado"]);
 const POSITION_STATUSES = new Set(["disponivel", "em_preparacao", "em_producao", "em_manutencao"]);
 const PREPARATION_STATUSES = new Set(["planejada", "em_andamento", "aguardando_aprovacao", "aprovada", "reprovada", "cancelada"]);
 const ALLOCATION_STATUSES = new Set(["planned", "in_progress", "done", "cancelled"]);
+const DELETE_KINDS = new Set(["order", "piece_type", "mold"]);
+
+// Edições conservam o número original; somente cadastros novos consomem sequência.
+async function stableRegistrationCode(db: any, organizationId: string, table: "works" | "piece_types", id: string | null) {
+  if (!id) return nextRegistrationCode(db, table === "works" ? "work" : "piece");
+  const column = table === "works" ? "work_number" : "code";
+  const { data, error } = await db.from(table).select(column)
+    .eq("organization_id", organizationId).eq("id", id).maybeSingle();
+  if (error) throwDbError(error, "Não foi possível consultar o número atual do cadastro.");
+  if (!data?.[column]) throw badRequest("Cadastro não encontrado ou sem número.", 404);
+  return data[column] as string;
+}
 
 function badRequest(message: string, status = 400) {
   return Object.assign(new Error(message), { status });
@@ -83,6 +100,21 @@ function throwDbError(error: any, label: string): never {
   throw Object.assign(new Error(safeMessage), { status });
 }
 
+/** Preenche o campo legado de minutos com a etapa de concretagem já configurada. */
+async function castingMinutesForLegacyFields(db: ReturnType<typeof createAdminClient>, organizationId: string) {
+  const { data, error } = await db.from("calculation_constants")
+    .select("numeric_value, unit")
+    .eq("organization_id", organizationId)
+    .eq("constant_key", "casting_duration_minutes")
+    .maybeSingle();
+  if (error) throwDbError(error, "Não foi possível consultar a duração da concretagem.");
+  const minutes = Number(data?.numeric_value);
+  if (data?.unit !== "min" || !Number.isInteger(minutes) || minutes <= 0) {
+    throw badRequest("Configure a duração da concretagem em minutos antes de cadastrar peças.", 409);
+  }
+  return minutes;
+}
+
 async function resolveClientId(db: any, organizationId: string, input: Record<string, unknown>) {
   const clientId = String(input.clientId || "").trim();
   if (clientId) return clientId;
@@ -133,7 +165,7 @@ async function readOperationsData(db: any, organizationId: string) {
       .eq("organization_id", organizationId).eq("is_active", true).order("name").limit(1000),
     db.from("orders").select("id, order_number, work_id, client_id, start_date, requested_due_date, planned_end_date, status, observations, is_active, created_at, updated_at")
       .eq("organization_id", organizationId).eq("is_active", true).order("start_date", { ascending: false }).limit(1000),
-    db.from("piece_types").select("id, category_id, code, name, piece_kind, dimension_x_cm, dimension_y_cm, dimension_z_cm, dimensions, volume_cm3, weight_kg, volume_m3, production_minutes_per_unit, initial_stock_quantity, stock_minimum_quantity, observations, is_active")
+    db.from("piece_types").select("id, category_id, code, name, piece_kind, dimension_x_cm, dimension_y_cm, dimension_z_cm, dimensions, volume_cm3, weight_kg, volume_m3, production_minutes_per_unit, initial_stock_quantity, stock_minimum_quantity, observations, custom_fields, is_active")
       .eq("organization_id", organizationId).order("code").limit(1000),
     db.from("molds").select("id, code, name, mold_type, dimensions, catalog_code, cycle_minutes_per_unit, preparation_days, status, observations, created_at, updated_at")
       .eq("organization_id", organizationId).order("code").limit(1000),
@@ -152,6 +184,11 @@ async function readOperationsData(db: any, organizationId: string) {
   const results = [clientsResult, worksResult, ordersResult, piecesResult, moldsResult, compatResult, preparationsResult, allocationsResult, catalogResult, pieceMoldsResult, positionsResult];
   const labels = ["clientes", "obras", "pedidos", "tipos de peça", "moldes", "compatibilidades", "preparações", "alocações", "catálogo fixo de moldes", "moldes das peças", "posições de molde"];
   results.forEach((result, index) => { if (result.error) throwDbError(result.error, `Não foi possível carregar ${labels[index]}.`); });
+  const installedFormsResult = await db.rpc("factory_installed_form_by_position", { p_org_id: organizationId });
+  if (installedFormsResult.error) throwDbError(installedFormsResult.error, "Não foi possível carregar as formas montadas.");
+  const installedFormsByPosition = new Map((installedFormsResult.data || []).map((form: any) => [
+    form.mold_position_id, form.mold_catalog_codes || [],
+  ]));
   const combinationsResult = await db.from("piece_mold_combinations")
     .select("piece_kind, configuration_kind, option_key, braco_catalog_code, leito_catalog_code, lateral_catalog_code, label, sort_order")
     .order("piece_kind").order("sort_order");
@@ -168,7 +205,7 @@ async function readOperationsData(db: any, organizationId: string) {
 
   // Consultas opcionais da Etapa 5. Um banco sem a migration 009 continua
   // servindo as telas legadas, mas a resposta informa que o novo fluxo não está ativo.
-  const [projectsResult, sectionsResult, sectionItemsResult, stepsResult, constantsResult] = await Promise.all([
+  const [projectsResult, sectionsResult, sectionItemsResult, stepsResult, constantsResult, productionOrdersResult, labelsResult] = await Promise.all([
     db.from("engineering_projects").select("id, order_id, created_at, updated_at")
       .eq("organization_id", organizationId).limit(1000),
     db.from("project_sections").select("id, project_id, section_name, sort_order, created_at, updated_at")
@@ -179,9 +216,14 @@ async function readOperationsData(db: any, organizationId: string) {
       .eq("organization_id", organizationId).order("planned_start_at").limit(10000),
     db.from("calculation_constants").select("constant_key, numeric_value, unit")
       .eq("organization_id", organizationId).order("constant_key"),
+    db.from("production_orders").select("id, order_id, order_item_id, unit_sequence, status")
+      .eq("organization_id", organizationId).limit(20000),
+    db.from("production_labels").select("production_order_id, order_id, label_code, order_number, piece_code, piece_name, client_name, observations, version_number, generated_at")
+      .eq("organization_id", organizationId).order("generated_at", { ascending: false }).limit(20000),
   ]);
-  const fabio2Results = [projectsResult, sectionsResult, sectionItemsResult, stepsResult, constantsResult];
+  const fabio2Results = [projectsResult, sectionsResult, sectionItemsResult, stepsResult, constantsResult, productionOrdersResult];
   const fabio2Available = fabio2Results.every((result) => !result.error);
+  if (labelsResult.error) throwDbError(labelsResult.error, "Não foi possível carregar as etiquetas dos pedidos.");
 
   const clients = clientsResult.data || [];
   const works = worksResult.data || [];
@@ -192,14 +234,31 @@ async function readOperationsData(db: any, organizationId: string) {
   const workById = new Map(works.map((work: any) => [work.id, work.name]));
   const pieceById = new Map(pieces.map((piece: any) => [piece.id, piece]));
   const allocatedItemIds = new Set((allocationsResult.data || []).map((allocation: any) => allocation.order_item_id));
+  const unitsByItem = new Map<string, number>();
+  for (const unit of productionOrdersResult.data || []) {
+    if (unit.status === "cancelled") continue;
+    unitsByItem.set(unit.order_item_id, (unitsByItem.get(unit.order_item_id) || 0) + 1);
+  }
   const itemsByOrder = new Map<string, any[]>();
   for (const item of itemsResult.data || []) {
     const list = itemsByOrder.get(item.order_id) || [];
     const piece: any = pieceById.get(item.piece_type_id);
-    list.push({ ...item, piece_code: piece?.code || "", piece_name: piece?.name || "" });
+    list.push({
+      ...item,
+      piece_code: piece?.code || "",
+      piece_name: piece ? formatPieceName(piece) : "Peça",
+      piece_dimensions: piece ? formatPieceDetails(piece) : "",
+    });
     itemsByOrder.set(item.order_id, list);
   }
   const orderItemById = new Map((itemsResult.data || []).map((item: any) => [item.id, item]));
+  const productionUnitById = new Map((productionOrdersResult.data || []).map((unit: any) => [unit.id, unit]));
+  const productionStepsByUnit = new Map<string, any[]>();
+  for (const step of stepsResult.data || []) {
+    const list = productionStepsByUnit.get(step.production_order_id) || [];
+    list.push(step);
+    productionStepsByUnit.set(step.production_order_id, list);
+  }
   const sectionsByProject = new Map<string, any[]>();
   for (const section of sectionsResult.data || []) {
     const rows = sectionsByProject.get(section.project_id) || [];
@@ -246,9 +305,14 @@ async function readOperationsData(db: any, organizationId: string) {
       work_name: workById.get(order.work_id) || "",
       items: itemsByOrder.get(order.id) || [],
       hasResourceAllocation: (itemsByOrder.get(order.id) || []).some((item) => allocatedItemIds.has(item.id)),
+      waitingForPosition: !["cancelado", "entregue", "concluido"].includes(order.status) && (itemsByOrder.get(order.id) || []).some((item) =>
+        (unitsByItem.get(item.id) || 0) < Number(item.quantity)
+      ),
     })),
     pieceTypes: activePieces.map((piece: any) => ({
       ...piece,
+      display_name: formatPieceName(piece),
+      dimensions_label: formatPieceDetails(piece),
       mold_ids: moldIdsByPiece.get(piece.id) || [],
       mold_catalogs: moldCatalogsByPiece.get(piece.id) || {},
     })),
@@ -261,32 +325,90 @@ async function readOperationsData(db: any, organizationId: string) {
     })),
     moldCatalog: catalogResult.data || [],
     moldCombinations,
-    positions: positionsResult.data || [],
+    positions: (positionsResult.data || []).map((position: any) => ({
+      ...position,
+      installed_mold_catalog_codes: installedFormsByPosition.get(position.id) || [],
+    })),
     preparations: preparationsResult.data || [],
     allocations: allocationsResult.data || [],
     engineeringProjects: projects,
     productionOrderSteps: fabio2Available ? stepsResult.data || [] : [],
+    productionUnits: fabio2Available ? (productionOrdersResult.data || []).map((unit: any) => {
+      const item: any = orderItemById.get(unit.order_item_id);
+      const piece: any = pieceById.get(item?.piece_type_id);
+      return { ...unit, piece_code: piece?.code || "", piece_name: piece ? formatPieceName(piece) : "Peça",
+        piece_dimensions: piece ? formatPieceDetails(piece) : "",
+        steps: (productionStepsByUnit.get(unit.id) || []).sort((a, b) => a.sequence - b.sequence) };
+    }) : [],
+    productionLabels: (labelsResult.data || []).map((label: any) => {
+      const unit: any = productionUnitById.get(label.production_order_id);
+      const item: any = orderItemById.get(unit?.order_item_id);
+      const piece: any = pieceById.get(item?.piece_type_id);
+      return {
+        ...label,
+        unit_sequence: unit?.unit_sequence || null,
+        piece_name: piece ? formatPieceName(piece) : label.piece_name || "Peça",
+        piece_dimensions: piece ? formatPieceDetails(piece) : "",
+      };
+    }),
     calculationConstants: fabio2Available ? constantsResult.data || [] : [],
   };
 }
 
-async function replanOpenQueue(db: any, organizationId: string) {
-  const { data: openOrders, error: orderError } = await db.from("orders")
-    .select("id, status")
-    .eq("organization_id", organizationId).eq("is_active", true)
-    .order("start_date", { ascending: true }).order("created_at", { ascending: true }).limit(1000);
-  if (orderError) throwDbError(orderError, "Não foi possível localizar pedidos para replanejar.");
-  const targetOrder = (openOrders || []).find((order: any) => !["cancelado", "entregue", "concluido"].includes(order.status));
-  if (!targetOrder) return { committed: true, warning: null };
-
-  const queuePlan = await buildPlanningQueue({ db, organizationId, input: { orderId: targetOrder.id } });
-  const { error: commitError } = await db.rpc("commit_planning_queue", {
-    p_org_id: organizationId,
-    p_plans: queuePlan.plans.map((entry) => ({ orderId: entry.orderId, plan: entry.plan })),
+async function replanOpenQueue(
+  db: any,
+  organizationId: string,
+  quoteOrderIds: string[] = [],
+  targetOrderId: string | null = null,
+  affectedWorkIds: string[] = [],
+) {
+  const { scenario, result, estimatedDueDates } = await simulateAndPersistFactoryDeadlines({
+    db,
+    organizationId,
+    orderIds: quoteOrderIds,
+    affectedOrderIds: targetOrderId ? [targetOrderId] : [],
+    affectedWorkIds,
   });
-  if (commitError) throwDbError(commitError, "Não foi possível recalcular o calendário após a alteração do cadastro.");
-  const warnings = queuePlan.plans.flatMap(({ orderId, plan: queuedPlan }) => queuedPlan.feasible ? [] : queuedPlan.conflicts.map((conflict: any) => `Pedido ${queuedPlan.order?.orderNumber || orderId}: ${conflict.message}`));
-  return { committed: true, warning: warnings.length ? warnings.slice(0, 5).join(" ") : null };
+  const waitingOrders = (scenario.orders || []).filter((order: any) =>
+    order.totalPlannedQuantity < order.totalRequestedQuantity
+  );
+  const warnings = waitingOrders.map((order: any) =>
+    `${order.orderNumber || "Pedido"}: ${order.totalRequestedQuantity - order.totalPlannedQuantity} unidade(s) aguardam posição.`
+  );
+  return {
+    committed: true,
+    plannedOrderCount: scenario.orderCount,
+    plannedUnitCount: result?.scheduledUnitCount || 0,
+    waitingUnitCount: result?.waitingUnitCount || 0,
+    estimatedDueDate: targetOrderId ? estimatedDueDates[targetOrderId] || null : null,
+    totalProductionMinutes: targetOrderId
+      ? Number(scenario.orders.find((order: any) => order.orderId === targetOrderId)?.totalProductionMinutes || 0)
+      : null,
+    totalRequestedQuantity: targetOrderId
+      ? Number(scenario.orders.find((order: any) => order.orderId === targetOrderId)?.totalRequestedQuantity || 0)
+      : null,
+    warning: warnings.length ? warnings.slice(0, 5).join(" ") : null,
+  };
+}
+
+/** A alteração da forma já foi gravada; problemas no replanejamento viram aviso. */
+async function replanAfterPositionChange(db: any, organizationId: string, successMessage: string) {
+  try {
+    return await replanOpenQueue(db, organizationId);
+  } catch (planningError) {
+    return {
+      committed: false,
+      warning: planningError instanceof Error
+        ? planningError.message
+        : `${successMessage}, mas o calendário não pôde ser recalculado. Atualize o planejamento.`,
+    };
+  }
+}
+
+function positionCodeValue(input: Record<string, unknown>) {
+  const code = textValue(input.positionCode || input.code, "a posição", 3, true).toUpperCase();
+  if (!/^P0[1-4]$/.test(code)) throw badRequest("Selecione uma posição de P01 a P04.");
+  return code;
 }
 
 async function moldPreparationEndDate(db: any, organizationId: string, moldId: string, startDate: string) {
@@ -311,17 +433,60 @@ async function handler(request: Request) {
 
     if (action === "bootstrap") return json({ ok: true, ...(await readOperationsData(db, organizationId)) });
 
+    if (action === "record_production_label_prints") {
+      const idempotencyKey = textValue(input.idempotencyKey, "a chave da solicitação", 36, true);
+      const actorLabel = textValue(input.printedBy, "o nome de quem está solicitando a impressão", 120, true);
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(idempotencyKey)) {
+        throw badRequest("Chave da solicitação inválida.");
+      }
+      if (!Array.isArray(input.labels) || input.labels.length < 1 || input.labels.length > 5000) {
+        throw badRequest("Informe entre 1 e 5.000 etiquetas para registrar.");
+      }
+      const labels = input.labels.map((row: any) => {
+        const productionOrderId = textValue(row?.productionOrderId, "o identificador da unidade", 36, true);
+        const versionNumber = integerValue(row?.versionNumber, "a versão da etiqueta", 1);
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(productionOrderId)) {
+          throw badRequest("Identificador de unidade inválido.");
+        }
+        return { productionOrderId, versionNumber };
+      });
+      if (new Set(labels.map((row: any) => row.productionOrderId)).size !== labels.length) {
+        throw badRequest("A lista contém a mesma unidade mais de uma vez.");
+      }
+      const { data, error } = await db.rpc("record_production_label_prints", {
+        p_org_id: organizationId,
+        p_labels: labels,
+        p_idempotency_key: idempotencyKey,
+        p_actor_label: actorLabel,
+      });
+      if (error) throwDbError(error, "Não foi possível registrar a solicitação de impressão.");
+      return json({ ok: true, printRequest: data });
+    }
+
+    if (action === "create_order_piece_registration") {
+      return json({ ok: true, ...(await createOrderPieceRegistration(db, organizationId, input)) });
+    }
+
+    if (action === "create_order_header") {
+      return json({ ok: true, ...(await createOrderHeader(db, organizationId, input)) });
+    }
+
+    if (action === "add_order_piece_item") {
+      return json({ ok: true, ...(await addOrderPieceItem(db, organizationId, input)) });
+    }
+
     if (action === "save_work") {
       const clientId = await resolveClientId(db, organizationId, input);
+      const workId = textValue(input.id, "o identificador", 80) || null;
       const record = {
-        id: textValue(input.id, "o identificador", 80) || null,
-        workNumber: textValue(input.workNumber, "o número da obra", 80),
+        id: workId,
+        workNumber: await stableRegistrationCode(db, organizationId, "works", workId),
         name: textValue(input.name, "o nome da obra", 180, true),
         clientId,
         address: textValue(input.address, "o endereço", 300),
         responsibleName: textValue(input.responsibleName, "o responsável", 180),
         startDate: dateValue(input.startDate, "data de início", true),
-        requestedDueDate: dateValue(input.requestedDueDate, "data prevista", true),
+        requestedDueDate: null,
         status: enumValue(input.status, WORK_STATUSES, "planejamento", "Status da obra"),
         observations: textValue(input.observations, "as observações", 1000),
       };
@@ -329,18 +494,47 @@ async function handler(request: Request) {
         throw badRequest("A data prevista da obra não pode ser anterior ao início.");
       }
       let previousStartDate: string | null = null;
+      let previousDueDate: string | null = null;
       if (record.id) {
         const { data: previousWork, error: previousError } = await db.from("works")
-          .select("start_date").eq("organization_id", organizationId).eq("id", record.id).maybeSingle();
+          .select("start_date, requested_due_date").eq("organization_id", organizationId).eq("id", record.id).maybeSingle();
         if (previousError) throwDbError(previousError, "Não foi possível consultar a obra antes da atualização.");
         previousStartDate = previousWork?.start_date || null;
+        previousDueDate = previousWork?.requested_due_date || null;
+      }
+      const startDateChanged = record.id !== null && previousStartDate !== record.startDate;
+      // O prazo vem do planejamento. Preserve-o em alterações cadastrais simples;
+      // uma mudança de início limpa a previsão antiga para que o motor a recalcule.
+      record.requestedDueDate = startDateChanged ? null : previousDueDate;
+      if (record.startDate && record.requestedDueDate && record.requestedDueDate < record.startDate) {
+        throw badRequest("A data calculada da obra não pode ser anterior ao início.");
+      }
+      let staleOrderDeadlines: Array<{ id: string; requested_due_date: string }> = [];
+      if (startDateChanged && record.startDate) {
+        const staleOrdersResult = await db.from("orders").select("id, requested_due_date")
+          .eq("organization_id", organizationId).eq("work_id", record.id)
+          .lt("requested_due_date", record.startDate);
+        if (staleOrdersResult.error) throwDbError(staleOrdersResult.error, "Não foi possível preparar o recálculo do prazo da obra.");
+        staleOrderDeadlines = (staleOrdersResult.data || []).filter((order: any) => order.requested_due_date);
+        if (staleOrderDeadlines.length) {
+          const clearResult = await db.from("orders").update({ requested_due_date: null })
+            .eq("organization_id", organizationId).in("id", staleOrderDeadlines.map((order) => order.id));
+          if (clearResult.error) throwDbError(clearResult.error, "Não foi possível liberar as previsões antigas da obra.");
+        }
       }
       const { data, error } = await db.rpc("save_work_record", { p_org_id: organizationId, p_record: record });
-      if (error) throwDbError(error, "Não foi possível salvar a obra.");
+      if (error) {
+        if (staleOrderDeadlines.length) {
+          await Promise.all(staleOrderDeadlines.map((order) => db.from("orders")
+            .update({ requested_due_date: order.requested_due_date })
+            .eq("organization_id", organizationId).eq("id", order.id)));
+        }
+        throwDbError(error, "Não foi possível salvar a obra.");
+      }
       let planning: Record<string, unknown> | null = null;
       if (record.id && previousStartDate !== (data?.start_date || null)) {
         try {
-          planning = await replanOpenQueue(db, organizationId);
+          planning = await replanOpenQueue(db, organizationId, [], null, [record.id]);
         } catch {
           planning = { committed: false, warning: "A obra foi salva, mas o calendário não pôde ser recalculado. Atualize o planejamento." };
         }
@@ -363,7 +557,8 @@ async function handler(request: Request) {
       } else {
         clientId = await resolveClientId(db, organizationId, input);
       }
-      const items = Array.isArray(input.items) ? input.items.map((item: any) => ({
+      const items = Array.isArray(input.items) ? input.items.map((item: any, index: number) => ({
+        itemKey: textValue(item?.itemKey, "a chave temporária do item", 80) || `item-${index + 1}`,
         pieceTypeId: textValue(item?.pieceTypeId, "o tipo de peça", 80, true),
         quantity: integerValue(item?.quantity, "A quantidade", 1),
         observations: textValue(item?.observations, "as observações do item", 500),
@@ -377,69 +572,98 @@ async function handler(request: Request) {
         workId: workId || null,
         clientId,
         startDate: inheritedStartDate || dateValue(input.startDate, "data de início")!,
-        requestedDueDate: dateValue(input.requestedDueDate, "prazo", true),
+        requestedDueDate: null,
         status: enumValue(input.status, ORDER_STATUSES, "orcamento", "Status do pedido"),
         observations: textValue(input.observations, "as observações", 1000),
       };
       if (order.requestedDueDate && order.requestedDueDate < order.startDate) {
         throw badRequest("O prazo do pedido não pode ser anterior ao início.");
       }
-      const { data, error } = await db.rpc("save_order_with_items", {
-        p_org_id: organizationId,
-        p_order: order,
-        p_items: items,
-      });
+      const previousOrderResult = order.id
+        ? await db.from("orders").select("status, order_number")
+          .eq("organization_id", organizationId).eq("id", order.id).maybeSingle()
+        : { data: null, error: null };
+      if (previousOrderResult.error) throwDbError(previousOrderResult.error, "Não foi possível conferir o status atual do pedido.");
+      // O número identifica o pedido. A edição preserva o valor persistido,
+      // mesmo que um cliente modificado tente enviar outro pelo formulário.
+      if (order.id && previousOrderResult.data) {
+        order.orderNumber = previousOrderResult.data.order_number || order.orderNumber;
+      }
+      if ((!previousOrderResult.data || previousOrderResult.data.status === "orcamento")
+        && ["aprovado", "em_producao", "concluido", "atrasado", "entregue"].includes(order.status)) {
+        throw badRequest("A aprovação deve ser feita na área Planejamento, junto com a confirmação da reserva de posições.", 409);
+      }
+      let data: any;
+      let error: any;
+      let existingProject: any = null;
+      if (order.id) {
+        const projectLookup = await db.from("engineering_projects").select("id")
+          .eq("organization_id", organizationId).eq("order_id", order.id).maybeSingle();
+        if (projectLookup.error && !["42P01", "PGRST205"].includes(projectLookup.error.code)) {
+          throwDbError(projectLookup.error, "Não foi possível verificar o projeto de engenharia do pedido.");
+        }
+        existingProject = projectLookup.data;
+      }
+
+      if (existingProject) {
+        if (!Array.isArray(input.projectSections) || input.projectSections.length < 1 || input.projectSections.length > 100) {
+          throw badRequest("Este pedido já tem projeto. Edite os itens e distribua as quantidades nas seções no mesmo salvamento.");
+        }
+        const projectSections = input.projectSections.map((section: any, sectionIndex: number) => {
+          const sectionItems = Array.isArray(section?.items) ? section.items : [];
+          if (sectionItems.length < 1 || sectionItems.length > 500) {
+            throw badRequest("Cada seção precisa ter pelo menos um item e pode conter até 500 itens.");
+          }
+          return {
+            sectionName: textValue(section?.sectionName, "o nome da seção", 120, true),
+            sortOrder: integerValue(section?.sortOrder ?? sectionIndex + 1, "A ordem da seção", 1),
+            items: sectionItems.map((item: any) => ({
+              itemKey: textValue(item?.itemKey, "a chave do item da seção", 80, true),
+              quantity: integerValue(item?.quantity, "A quantidade na seção", 1),
+            })),
+          };
+        });
+        const sectionNames = projectSections.map((section: any) => section.sectionName.toLocaleLowerCase());
+        if (new Set(sectionNames).size !== sectionNames.length) {
+          throw badRequest("O nome de cada seção precisa ser único dentro do projeto.");
+        }
+        for (const section of projectSections) {
+          const itemKeys = section.items.map((item: any) => item.itemKey);
+          if (new Set(itemKeys).size !== itemKeys.length) {
+            throw badRequest("Cada item deve aparecer uma única vez em cada seção.");
+          }
+        }
+        const result = await db.rpc("save_order_with_project", {
+          p_org_id: organizationId,
+          p_order: order,
+          p_items: items,
+          p_sections: projectSections,
+        });
+        data = result.data;
+        error = result.error;
+      } else {
+        const result = await db.rpc("save_order_with_items", {
+          p_org_id: organizationId,
+          p_order: order,
+          p_items: items,
+        });
+        data = result.data;
+        error = result.error;
+      }
       if (error) throwDbError(error, "Não foi possível salvar o pedido.");
 
-      // O cadastro e a programação usam transações separadas porque o motor
-      // é calculado em JavaScript. Se houver falha, o pedido permanece salvo
-      // e a resposta informa claramente que a programação precisa ser revista.
+      // O cadastro e a simulação usam transações separadas. A confirmação da
+      // fila, porém, grava as reservas e a aprovação dos orçamentos em um só commit.
       let planning: Record<string, unknown> = { committed: false };
       try {
-        const { error: clearPlanError } = await db.from("orders")
-          .update({ planned_start_date: null, planned_end_date: null, forecast_end_date: null })
-          .eq("organization_id", organizationId)
-          .eq("id", data.id);
-        if (clearPlanError) throw clearPlanError;
-
-        const queuePlan = await buildPlanningQueue({
-          db,
-          organizationId,
-          input: {
-            orderId: data.id,
-            allowClosedTarget: ["cancelado", "entregue", "concluido"].includes(data.status),
-          },
-        });
-        const { data: committed, error: commitError } = await db.rpc("commit_planning_queue", {
-          p_org_id: organizationId,
-          p_plans: queuePlan.plans.map((entry) => ({ orderId: entry.orderId, plan: entry.plan })),
-        });
-        if (commitError) throwDbError(commitError, "Não foi possível atualizar o calendário do pedido.");
-        const warningMessages = queuePlan.plans.flatMap(({ orderId, plan: queuedPlan }) =>
-          queuedPlan.feasible
-            ? []
-            : queuedPlan.conflicts.map((conflict: any) =>
-              `Pedido ${queuedPlan.order?.orderNumber || orderId}: ${conflict.message}`
-            )
-        );
+        const savedOrderId = String(data?.id || order.id || "");
+        const selectedQuoteIds = data?.status === "orcamento" && savedOrderId ? [savedOrderId] : [];
         planning = {
-          committed: true,
-          feasible: queuePlan.targetPlan?.feasible ?? true,
-          queueFeasible: queuePlan.queue.infeasibleOrderIds.length === 0,
-          replanOrderCount: queuePlan.queue.replanOrderCount,
-          removedFromPlan: queuePlan.removedTargetFromPlan,
-          plannedStartDate: queuePlan.targetPlan?.effectiveStartDate ?? null,
-          plannedEndDate: queuePlan.targetPlan?.plannedEndDate ?? null,
-          suggestedDueDate: queuePlan.targetPlan?.suggestedDueDate ?? null,
-          totalPlannedQuantity: queuePlan.targetPlan?.totalPlannedQuantity ?? 0,
-          totalRemainingQuantity: queuePlan.targetPlan?.totalRemainingQuantity ?? 0,
-          commit: committed,
-          warning: warningMessages.length ? warningMessages.slice(0, 5).join(" ") : null,
+          ...(await replanOpenQueue(db, organizationId, selectedQuoteIds, savedOrderId || null)),
+          simulatedOnly: data.status === "orcamento",
         };
       } catch (planningError) {
-        const message = planningError instanceof OrderPlanningError
-          ? planningError.message
-          : "O pedido foi salvo, mas o calendário não pôde ser atualizado. Atualize o planejamento para tentar novamente.";
+        const message = "O pedido foi salvo, mas a fila não pôde ser atualizada. Recarregue o Planejamento e tente novamente.";
         planning = { committed: false, warning: message };
       }
       return json({ ok: true, order: data, planning });
@@ -452,7 +676,7 @@ async function handler(request: Request) {
       }
       const sections = input.sections.map((section: any, sectionIndex: number) => {
         const items = Array.isArray(section?.items) ? section.items : [];
-        if (items.length > 500) throw badRequest("Cada seção pode conter até 500 itens.");
+        if (items.length < 1 || items.length > 500) throw badRequest("Cada seção precisa ter de um a quinhentos itens.");
         return {
           sectionName: textValue(section?.sectionName, "o nome da seção", 120, true),
           sortOrder: integerValue(section?.sortOrder ?? sectionIndex + 1, "A ordem da seção", 1),
@@ -481,10 +705,11 @@ async function handler(request: Request) {
         y: input.y ?? input.dimensionY ?? input.dimension_y_cm,
         z: input.z ?? input.dimensionZ ?? input.dimension_z_cm,
       };
+      const { parameterVersion, parameters } = await getCurrentEngineeringParameters(db, organizationId);
       const metrics = input.pieceKind === "placa"
-        ? calculatePlateMetrics(dimensions)
-        : calculatePieceMetrics(dimensions);
-      return json({ ok: true, metrics });
+        ? calculatePlateMetrics({ ...dimensions, concreteDensityKgM3: parameters.concreteDensityKgM3 })
+        : calculatePieceMetrics({ ...dimensions, concreteDensityKgM3: parameters.concreteDensityKgM3 });
+      return json({ ok: true, parameterVersion, metrics });
     }
 
     if (action === "save_delay_adjustment") {
@@ -515,16 +740,24 @@ async function handler(request: Request) {
       if (dimensionXcm === null || dimensionYcm === null || dimensionZcm === null || dimensionXcm <= 0 || dimensionYcm <= 0 || dimensionZcm <= 0) {
         throw badRequest("Informe dimensões X, Y e Z maiores que zero, em centímetros.");
       }
-      calculatePieceMetrics({ x: dimensionXcm, y: dimensionYcm, z: dimensionZcm });
+      const { parameters } = await getCurrentEngineeringParameters(db, organizationId);
+      calculatePieceMetrics({
+        x: dimensionXcm,
+        y: dimensionYcm,
+        z: dimensionZcm,
+        concreteDensityKgM3: parameters.concreteDensityKgM3,
+      });
+      const castingMinutes = await castingMinutesForLegacyFields(db, organizationId);
+      const pieceId = textValue(input.id, "o identificador", 80) || null;
       const record = {
-        id: textValue(input.id, "o identificador", 80) || null,
-        code: textValue(input.code, "o código da peça", 60, true),
-        name: textValue(input.name, "o nome da peça", 180, true),
+        id: pieceId,
+        code: await stableRegistrationCode(db, organizationId, "piece_types", pieceId),
+        name: formatPieceName({ piece_kind: pieceKind, dimension_x_cm: dimensionXcm, dimension_y_cm: dimensionYcm, dimension_z_cm: dimensionZcm }),
         pieceKind,
         dimensionXcm,
         dimensionYcm,
         dimensionZcm,
-        productionMinutesPerUnit: integerValue(input.productionMinutesPerUnit, "O tempo de produção", 1),
+        productionMinutesPerUnit: castingMinutes,
         observations: textValue(input.observations, "as observações", 1000),
       };
       const moldCatalogs = input.moldCatalogs && typeof input.moldCatalogs === "object" ? input.moldCatalogs as Record<string, unknown> : {};
@@ -541,7 +774,7 @@ async function handler(request: Request) {
       } catch (planningError) {
         planning = {
           committed: false,
-          warning: planningError instanceof OrderPlanningError
+          warning: planningError instanceof Error
             ? planningError.message
             : "A peça foi salva, mas o calendário não pôde ser recalculado. Atualize o planejamento.",
         };
@@ -556,15 +789,23 @@ async function handler(request: Request) {
       if (dimensionXcm === null || dimensionYcm === null || dimensionZcm === null || dimensionXcm <= 0 || dimensionYcm <= 0 || dimensionZcm <= 0) {
         throw badRequest("Informe X, Y e espessura Z maiores que zero, em centímetros.");
       }
-      calculatePlateMetrics({ x: dimensionXcm, y: dimensionYcm, z: dimensionZcm });
+      const { parameters } = await getCurrentEngineeringParameters(db, organizationId);
+      calculatePlateMetrics({
+        x: dimensionXcm,
+        y: dimensionYcm,
+        z: dimensionZcm,
+        concreteDensityKgM3: parameters.concreteDensityKgM3,
+      });
+      const castingMinutes = await castingMinutesForLegacyFields(db, organizationId);
+      const pieceId = textValue(input.id, "o identificador", 80) || null;
       const record = {
-        id: textValue(input.id, "o identificador", 80) || null,
-        code: textValue(input.code, "o código da placa", 60, true),
-        name: textValue(input.name, "o nome da placa", 180, true),
+        id: pieceId,
+        code: await stableRegistrationCode(db, organizationId, "piece_types", pieceId),
+        name: formatPieceName({ piece_kind: "placa", dimension_x_cm: dimensionXcm, dimension_y_cm: dimensionYcm, dimension_z_cm: dimensionZcm }),
         dimensionXcm,
         dimensionYcm,
         dimensionZcm,
-        productionMinutesPerUnit: integerValue(input.productionMinutesPerUnit, "O tempo de produção", 1),
+        productionMinutesPerUnit: castingMinutes,
         observations: textValue(input.observations, "as observações", 1000),
       };
       const { data, error } = await db.rpc("save_plate_type", { p_org_id: organizationId, p_record: record });
@@ -575,7 +816,7 @@ async function handler(request: Request) {
       } catch (planningError) {
         planning = {
           committed: false,
-          warning: planningError instanceof OrderPlanningError
+          warning: planningError instanceof Error
             ? planningError.message
             : "A placa foi salva, mas o calendário não pôde ser recalculado. Atualize o planejamento.",
         };
@@ -599,44 +840,58 @@ async function handler(request: Request) {
     if (action === "save_position") {
       const code = textValue(input.code, "a posição", 3, true);
       const status = enumValue(input.status, POSITION_STATUSES, "disponivel", "Status da posição");
-      const configurationKind = enumValue(input.configurationKind, new Set(["braco", "pilar_viga", "placa"]), "", "Configuração da posição");
-      const bracoCatalogCode = textValue(input.bracoCatalogCode, "o molde BRAÇO", 40);
-      const leitoCatalogCode = textValue(input.leitoCatalogCode, "o molde LEITO", 40);
-      const lateralCatalogCode = textValue(input.lateralCatalogCode, "o molde LATERAL", 40);
+      const useKind = enumValue(input.useKind, new Set(["formas", "placa"]), "formas", "Tipo de posição");
       const notes = textValue(input.notes, "as observações", 1000);
-      if (configurationKind === "braco" && (!bracoCatalogCode || leitoCatalogCode || lateralCatalogCode)) {
-        throw badRequest("Configure a posição com uma medida BRAÇO.");
-      }
-      if (configurationKind === "pilar_viga" && (bracoCatalogCode || !leitoCatalogCode || !lateralCatalogCode)) {
-        throw badRequest("Configure a posição com uma medida LEITO e uma LATERAL.");
-      }
-      if (configurationKind === "placa" && (bracoCatalogCode || leitoCatalogCode || lateralCatalogCode)) {
-        throw badRequest("A bancada de placa não pode ter formas vinculadas.");
-      }
       const { data, error } = await db.rpc("save_mold_position", {
         p_org_id: organizationId,
         p_code: code,
         p_status: status,
-        p_configuration_kind: configurationKind,
-        p_braco_catalog_code: bracoCatalogCode || null,
-        p_leito_catalog_code: leitoCatalogCode || null,
-        p_lateral_catalog_code: lateralCatalogCode || null,
+        // Formas de braço/pilar/viga vêm do pedido. Só a bancada plana para
+        // placa continua como característica fixa da posição física.
+        p_configuration_kind: useKind === "placa" ? "placa" : null,
+        p_braco_catalog_code: null,
+        p_leito_catalog_code: null,
+        p_lateral_catalog_code: null,
         p_notes: notes || null,
       });
-      if (error) throwDbError(error, "Não foi possível salvar a configuração da posição.");
+      if (error) throwDbError(error, "Não foi possível salvar a posição.");
 
-      let planning: Record<string, unknown>;
-      try {
-        planning = await replanOpenQueue(db, organizationId);
-      } catch (planningError) {
-        planning = {
-          committed: false,
-          warning: planningError instanceof OrderPlanningError
-            ? planningError.message
-            : "A posição foi salva, mas o calendário não pôde ser recalculado. Atualize o planejamento.",
-        };
-      }
+      const planning = await replanAfterPositionChange(db, organizationId, "A posição foi salva");
       return json({ ok: true, position: data, planning });
+    }
+
+    if (action === "reset_position_form") {
+      const code = positionCodeValue(input);
+      const { data, error } = await db.rpc("reset_factory_position_form", {
+        p_org_id: organizationId,
+        p_code: code,
+      });
+      if (error) throwDbError(error, "Não foi possível desmontar a forma desta posição.");
+      const planning = await replanAfterPositionChange(db, organizationId, "A forma foi desmontada");
+      return json({ ok: true, position: data, planning });
+    }
+
+    if (action === "complete_production_step") {
+      const stepId = textValue(input.stepId, "a etapa", 80, true);
+      const { data, error } = await db.rpc("complete_production_step", {
+        p_org_id: organizationId, p_step_id: stepId,
+      });
+      if (error) throwDbError(error, "Não foi possível concluir a etapa de produção.");
+      return json({ ok: true, production: data });
+    }
+
+    if (action === "withdraw_production_unit") {
+      const unitId = textValue(input.unitId, "a unidade", 80, true);
+      const sectionId = textValue(input.sectionId, "a seção", 80);
+      const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      if (!uuid.test(unitId) || (sectionId && !uuid.test(sectionId))) throw badRequest("Identificador de unidade ou seção inválido.");
+      const { data, error } = await db.rpc("withdraw_production_unit", {
+        p_org_id: organizationId, p_unit_id: unitId, p_section_id: sectionId || null,
+      });
+      if (error?.code === "P0002") throw badRequest(String(error.message), 404);
+      if (error) throwDbError(error, "Não foi possível apagar a unidade.");
+      const planning = await replanAfterPositionChange(db, organizationId, "A unidade foi retirada do pedido");
+      return json({ ok: true, withdrawal: data, planning });
     }
 
     if (action === "calculate_preparation_end") {
@@ -702,6 +957,25 @@ async function handler(request: Request) {
       const { data, error } = await db.from("resource_allocations").upsert(record).select("id, resource_kind, mold_id, resource_name, order_item_id, start_date, end_date, status, conflict_reason, conflict_responsible, observations, created_at, updated_at").single();
       if (error) throwDbError(error, "Não foi possível salvar a alocação do recurso.");
       return json({ ok: true, allocation: data });
+    }
+
+    if (action === "delete_record") {
+      const kind = enumValue(input.kind, DELETE_KINDS, "", "Tipo de registro");
+      const id = textValue(input.id, "o registro", 80, true);
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+        throw badRequest("Identificador de registro inválido.");
+      }
+      const rpcName = kind === "order" ? "delete_order_with_history" : "delete_operation_record";
+      const rpcArgs = kind === "order"
+        ? { p_org_id: organizationId, p_order_id: id }
+        : { p_org_id: organizationId, p_kind: kind, p_id: id };
+      const { data, error } = await db.rpc(rpcName, rpcArgs);
+      if (error?.code === "P0002") throw badRequest(String(error.message), 404);
+      if (error) throwDbError(error, "Não foi possível apagar o registro.");
+      const planning = kind === "order" && data?.hadPlan
+        ? await replanAfterPositionChange(db, organizationId, "O pedido foi apagado")
+        : null;
+      return json({ ok: true, deleted: data, planning });
     }
 
     if (action === "archive") {

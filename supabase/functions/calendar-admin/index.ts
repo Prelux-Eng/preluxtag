@@ -7,6 +7,8 @@ import { buildCalendarDays } from "../_shared/calendar.js";
 import { getServerConfig } from "../_shared/env.js";
 import { ensurePost, handleError, json, readJson } from "../_shared/http.js";
 import { addDays, normalizeDate } from "../_shared/planner.js";
+import { summarizePlanningPeriods } from "../_shared/planning-periods.js";
+import { formatPieceDetails, formatPieceName } from "../_shared/piece-naming.js";
 import { createAdminClient } from "../_shared/supabaseClient.js";
 
 const BATCH_SIZE = 500;
@@ -158,7 +160,7 @@ async function readPlanningData(db: ReturnType<typeof createAdminClient>, organi
     db.from("production_orders")
       .select("id, order_id, order_item_id, unit_sequence, planned_cast_date, planned_cure_start_date, planned_cure_end_date, planned_finish_date, planned_end_date, forecast_end_date, curing_days, production_minutes_snapshot, status")
       .eq("organization_id", organizationId)
-      .in("status", ["planned", "in_progress", "done"])
+      .in("status", ["planned", "in_progress", "done", "pronta"])
       .lte("planned_cast_date", endDate)
       .gte("planned_end_date", startDate)
       .order("planned_cast_date")
@@ -198,7 +200,7 @@ async function readPlanningData(db: ReturnType<typeof createAdminClient>, organi
       ? db.from("production_schedules").select("order_id").eq("organization_id", organizationId).in("order_id", orderIds).in("status", ["in_progress", "done"]).limit(10000)
       : Promise.resolve({ data: [], error: null }),
     orderIds.length
-      ? db.from("production_orders").select("order_id").eq("organization_id", organizationId).in("order_id", orderIds).in("status", ["in_progress", "done", "scrapped"]).limit(10000)
+      ? db.from("production_orders").select("order_id").eq("organization_id", organizationId).in("order_id", orderIds).in("status", ["in_progress", "done", "pronta", "scrapped"]).limit(10000)
       : Promise.resolve({ data: [], error: null }),
   ]);
   if (clientsResult.error) throw clientsResult.error;
@@ -212,7 +214,7 @@ async function readPlanningData(db: ReturnType<typeof createAdminClient>, organi
   const itemPositions = [...new Set((allocationsResult.data || []).map((allocation) => allocation.mold_position_id).filter(Boolean))];
   const [pieceTypesResult, allocatedPositionsResult] = await Promise.all([
     pieceTypeIds.length
-      ? db.from("piece_types").select("id, code, name").eq("organization_id", organizationId).in("id", pieceTypeIds)
+      ? db.from("piece_types").select("id, code, name, piece_kind, dimension_x_cm, dimension_y_cm, dimension_z_cm, dimensions").eq("organization_id", organizationId).in("id", pieceTypeIds)
       : Promise.resolve({ data: [], error: null }),
     itemPositions.length
       ? db.from("mold_positions").select("id, code").eq("organization_id", organizationId).in("id", itemPositions)
@@ -244,7 +246,8 @@ async function readPlanningData(db: ReturnType<typeof createAdminClient>, organi
       piece_type_id: item?.piece_type_id || null,
       sequence: item?.sequence || null,
       piece_code: piece?.code || "",
-      piece_name: piece?.name || "",
+      piece_name: piece ? formatPieceName(piece) : "Peça",
+      piece_dimensions: piece ? formatPieceDetails(piece) : "",
       position_code: positionCode,
       allocation_status: allocation?.status || null,
       scheduled_date: allocation?.scheduled_date || unit.planned_cast_date,
@@ -266,7 +269,8 @@ async function readPlanningData(db: ReturnType<typeof createAdminClient>, organi
     schedules: (schedules || []).map((schedule) => ({
       ...schedule,
       piece_code: pieceById.get(schedule.piece_type_id)?.code || "",
-      piece_name: pieceById.get(schedule.piece_type_id)?.name || "",
+      piece_name: pieceById.has(schedule.piece_type_id) ? formatPieceName(pieceById.get(schedule.piece_type_id)) : "Peça",
+      piece_dimensions: pieceById.has(schedule.piece_type_id) ? formatPieceDetails(pieceById.get(schedule.piece_type_id)) : "",
     })),
     productionOrders,
     capacityByPositions,
@@ -276,6 +280,50 @@ async function readPlanningData(db: ReturnType<typeof createAdminClient>, organi
       ...(unitStartedResult.data || []).map((unit) => unit.order_id),
     ])],
   };
+}
+
+// A consulta mensal acima traz somente unidades do intervalo visível. O PDF
+// precisa do início e do fim de todas as unidades dos pedidos já iniciados.
+async function readPlanningPeriods(db: ReturnType<typeof createAdminClient>, organizationId: string, payload: Record<string, unknown>) {
+  const rawIds = Array.isArray(payload.orderIds) ? payload.orderIds : [];
+  const orderIds = [...new Set(rawIds.map((value) => String(value).trim()))];
+  if (orderIds.length > 1000 || orderIds.some((id) => !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id))) {
+    throw badRequest("Lista de pedidos inválida para o calendário em PDF.");
+  }
+  if (!orderIds.length) return { periods: [] };
+
+  const readPages = async (query: () => any) => {
+    const rows: any[] = [];
+    for (let offset = 0; offset < 100000; offset += 1000) {
+      const { data, error } = await query().range(offset, offset + 999);
+      if (error) throw error;
+      rows.push(...(data || []));
+      if ((data || []).length < 1000) return rows;
+    }
+    throw badRequest("Há unidades demais para gerar o calendário. Revise a programação.");
+  };
+
+  const items: any[] = [];
+  const units: any[] = [];
+  for (const batch of chunks(orderIds, 50)) {
+    const [batchItems, batchUnits] = await Promise.all([
+      readPages(() => db.from("order_items")
+        .select("id, order_id, quantity")
+        .eq("organization_id", organizationId)
+        .in("order_id", batch)
+        .order("id")),
+      readPages(() => db.from("production_orders")
+        .select("id, order_id, planned_cast_date, forecast_end_date, status")
+        .eq("organization_id", organizationId)
+        .in("order_id", batch)
+        .in("status", ["planned", "in_progress", "done", "pronta"])
+        .order("planned_cast_date")
+        .order("id")),
+    ]);
+    items.push(...batchItems);
+    units.push(...batchUnits);
+  }
+  return { periods: summarizePlanningPeriods(orderIds, items, units) };
 }
 
 async function readCalendarSettings(db: ReturnType<typeof createAdminClient>, organizationId: string) {
@@ -290,7 +338,11 @@ async function readCalendarSettings(db: ReturnType<typeof createAdminClient>, or
   const productionTiming = startHourError || !startHour
     ? null
     : { castingStartHour: Number(startHour.numeric_value) };
-  return { settings: settings || { default_capacity_minutes: 480, planning_horizon_days: 365 }, rules: rules || [], productionTiming };
+  return {
+    settings: settings || { default_capacity_minutes: 480, planning_horizon_days: 365 },
+    rules: rules || [],
+    productionTiming,
+  };
 }
 
 async function saveCalendarSettings(db: ReturnType<typeof createAdminClient>, organizationId: string, payload: Record<string, unknown>) {
@@ -355,6 +407,9 @@ async function handler(request: Request) {
     if (action === "planning_data") {
       const range = rangeFromPayload(payload);
       return json({ ok: true, range, ...(await readPlanningData(db, config.organizationId, range.startDate, range.endDate)) });
+    }
+    if (action === "planning_periods") {
+      return json({ ok: true, ...(await readPlanningPeriods(db, config.organizationId, payload)) });
     }
     if (action === "get_settings") {
       return json({ ok: true, ...(await readCalendarSettings(db, config.organizationId)) });

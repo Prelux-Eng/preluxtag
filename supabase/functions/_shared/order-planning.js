@@ -58,7 +58,7 @@ function daysBetween(startDate, endDate) {
   return Math.round((Date.parse(`${endDate}T00:00:00Z`) - Date.parse(`${startDate}T00:00:00Z`)) / 86_400_000);
 }
 
-async function loadCalendarDays({ db, organizationId, startDate, endDate, settings }) {
+async function loadCalendarDays({ db, organizationId, startDate, endDate, settings, persist = true }) {
   const [{ data: rules, error: rulesError }, { data: exceptions, error: exceptionsError }] = await Promise.all([
     db.from("calendar_working_rules")
       .select("weekday, is_working, capacity_minutes")
@@ -80,15 +80,15 @@ async function loadCalendarDays({ db, organizationId, startDate, endDate, settin
     rules: rules || [],
     exceptions: exceptions || [],
   });
-  const records = days.map((day) => ({ organization_id: organizationId, ...day }));
-
-  // Mantém calendar_days atualizado para as demais telas, sem usar minutos
-  // como capacidade de concretagem.
-  for (let index = 0; index < records.length; index += 500) {
-    const { error } = await db.from("calendar_days").upsert(records.slice(index, index + 500), {
-      onConflict: "organization_id,date",
-    });
-    throwIfError(error, "Não foi possível preparar o calendário do planejamento");
+  if (persist) {
+    const records = days.map((day) => ({ organization_id: organizationId, ...day }));
+    // Mantém calendar_days atualizado nos fluxos de planejamento existentes.
+    for (let index = 0; index < records.length; index += 500) {
+      const { error } = await db.from("calendar_days").upsert(records.slice(index, index + 500), {
+        onConflict: "organization_id,date",
+      });
+      throwIfError(error, "Não foi possível preparar o calendário do planejamento");
+    }
   }
   return days;
 }
@@ -124,14 +124,14 @@ async function loadExistingReservations({ db, organizationId, startDate, endDate
   const reservationStartDate = addDays(startDate, -1);
   const [{ data: units, error: unitsError }, { data: legacy, error: legacyError }] = await Promise.all([
     db.from("production_orders")
-      .select("id, order_id, order_item_id, planned_cast_date, status")
+      .select("id, order_id, order_item_id, planned_cast_date, production_minutes_snapshot, status")
       .eq("organization_id", organizationId)
       .in("status", ["planned", "in_progress", "done", "scrapped"])
       .gte("planned_cast_date", reservationStartDate)
       .lte("planned_cast_date", endDate)
       .limit(10000),
     db.from("production_schedules")
-      .select("order_id, order_item_id, work_date, planned_quantity, status")
+      .select("order_id, order_item_id, work_date, planned_quantity, planned_minutes, status")
       .eq("organization_id", organizationId)
       .in("status", ["planned", "in_progress", "done"])
       .gte("work_date", startDate)
@@ -167,9 +167,16 @@ async function loadExistingReservations({ db, organizationId, startDate, endDate
   const unitById = new Map(includedUnits.map((unit) => [unit.id, unit]));
   const codeByPositionId = new Map((positionsResult.data || []).map((position) => [position.id, position.code]));
   const unitCountBySchedule = new Map();
+  const unitMinutesBySchedule = new Map();
+  const unitSnapshotsBySchedule = new Map();
   for (const unit of includedUnits) {
     const key = `${unit.order_id}|${unit.order_item_id}|${unit.planned_cast_date}`;
     unitCountBySchedule.set(key, (unitCountBySchedule.get(key) || 0) + 1);
+    const minutes = numberOrZero(unit.production_minutes_snapshot);
+    if (minutes > 0) {
+      unitMinutesBySchedule.set(key, (unitMinutesBySchedule.get(key) || 0) + minutes);
+      unitSnapshotsBySchedule.set(key, (unitSnapshotsBySchedule.get(key) || 0) + 1);
+    }
   }
   const existingAllocations = (allocationsResult.data || [])
     .filter((allocation) => includedUnitIds.has(allocation.production_order_id))
@@ -177,6 +184,7 @@ async function loadExistingReservations({ db, organizationId, startDate, endDate
       ...allocation,
       orderId: unitById.get(allocation.production_order_id)?.order_id ?? null,
       positionCode: codeByPositionId.get(allocation.mold_position_id) ?? null,
+      productionMinutesSnapshot: unitById.get(allocation.production_order_id)?.production_minutes_snapshot ?? null,
     }))
     .filter((allocation) => allocation.orderId !== currentOrderId);
 
@@ -188,7 +196,16 @@ async function loadExistingReservations({ db, organizationId, startDate, endDate
     const representedByUnits = unitCountBySchedule.get(key) || 0;
     const legacyQuantity = Math.max(0, numberOrZero(row.planned_quantity));
     const remainingQuantity = legacyQuantity - representedByUnits;
-    return remainingQuantity > 0 ? [{ ...row, planned_quantity: remainingQuantity }] : [];
+    const totalMinutes = Math.max(0, numberOrZero(row.planned_minutes));
+    const representedMinutes = unitMinutesBySchedule.get(key) || 0;
+    const missingSnapshots = Math.max(0, representedByUnits - (unitSnapshotsBySchedule.get(key) || 0));
+    const estimatedMinutesPerUnit = legacyQuantity > 0 ? totalMinutes / legacyQuantity : 0;
+    const remainingMinutes = Math.max(0, Math.round(
+      totalMinutes - representedMinutes - missingSnapshots * estimatedMinutesPerUnit,
+    ));
+    return remainingQuantity > 0
+      ? [{ ...row, planned_quantity: remainingQuantity, planned_minutes: remainingMinutes }]
+      : [];
   });
 
   return { existingSchedules, existingAllocations };
@@ -202,7 +219,8 @@ export async function buildOrderPlan(options) {
 
 /** Reprograma a fila toda que ainda não começou, em data e ordem de cadastro. */
 export async function buildPlanningQueue({ db, organizationId, input = {} }) {
-  const targetOrderId = String(input.orderId || "").trim();
+  const draft = input.draft && typeof input.draft === "object" ? input.draft : null;
+  const targetOrderId = String(input.orderId || draft?.order?.id || "").trim();
   if (!targetOrderId) throw new OrderPlanningError("orderId é obrigatório.", 400);
 
   const [ordersResult, settingsResult, positionsResult] = await Promise.all([
@@ -218,7 +236,7 @@ export async function buildPlanningQueue({ db, organizationId, input = {} }) {
       .eq("organization_id", organizationId)
       .maybeSingle(),
     db.from("mold_positions")
-      .select("id, code, status, configuration_kind, braco_catalog_code, leito_catalog_code, lateral_catalog_code")
+      .select("id, code, status, configuration_kind")
       .eq("organization_id", organizationId)
       .order("code", { ascending: true }),
   ]);
@@ -226,9 +244,14 @@ export async function buildPlanningQueue({ db, organizationId, input = {} }) {
   throwIfError(settingsResult.error, "Não foi possível carregar as configurações do calendário");
   throwIfError(positionsResult.error, "Não foi possível carregar as quatro posições de molde");
 
-  const allOrders = ordersResult.data || [];
+  const allOrders = [...(ordersResult.data || [])];
+  // A draft is planned in memory; the SQL RPC later inserts the same IDs and
+  // commits its plan together with the registration.
+  if (draft?.order?.id && !allOrders.some((order) => order.id === draft.order.id)) {
+    allOrders.push(draft.order);
+  }
   const orders = allOrders.filter((order) =>
-    !["cancelado", "entregue", "concluido"].includes(order.status)
+    ["aprovado", "em_producao", "atrasado"].includes(order.status)
   );
   const targetOrder = orders.find((order) => order.id === targetOrderId);
   const closedTargetExists = input.allowClosedTarget === true && allOrders.some((order) => order.id === targetOrderId);
@@ -238,29 +261,24 @@ export async function buildPlanningQueue({ db, organizationId, input = {} }) {
   }
   ensureFourPositions(positionsResult.data);
 
-  // A migration 009 habilita etapas com horários e ocupação por intervalo.
-  // Se a versão ainda não estiver instalada, a fila conserva o comportamento
-  // de datas legado. Quando instalada, os valores vêm das constantes do banco.
+  // O horário é uma configuração do turno. A duração de concretagem vem do
+  // snapshot de cada item; cura e acabamento continuam em etapas separadas.
   const [constantsResult, organizationResult] = await Promise.all([
     db.from("calculation_constants")
       .select("constant_key, numeric_value, unit")
       .eq("organization_id", organizationId)
-      .in("constant_key", ["casting_start_hour", "casting_duration_minutes", "curing_duration_hours"]),
+      .in("constant_key", ["casting_start_hour"]),
     db.from("organizations").select("timezone").eq("id", organizationId).maybeSingle(),
   ]);
   let productionTiming = null;
-  if (!constantsResult.error && (constantsResult.data || []).length) {
+  if (!constantsResult.error) {
     const constants = new Map((constantsResult.data || []).map((row) => [row.constant_key, row]));
-    const startHour = Number(constants.get("casting_start_hour")?.numeric_value);
-    const castingMinutes = Number(constants.get("casting_duration_minutes")?.numeric_value);
-    const curingHours = Number(constants.get("curing_duration_hours")?.numeric_value);
-    if (![startHour, castingMinutes, curingHours].every(Number.isFinite)) {
-      throw new OrderPlanningError("As constantes de horários da produção estão incompletas.", 409);
+    const startHour = Number(constants.get("casting_start_hour")?.numeric_value ?? 8);
+    if (!Number.isFinite(startHour) || startHour < 0 || startHour > 23) {
+      throw new OrderPlanningError("O horário de início da concretagem é inválido.", 409);
     }
     productionTiming = {
       castStartTime: `${String(Math.trunc(startHour)).padStart(2, "0")}:00`,
-      castingDurationMinutes: castingMinutes,
-      curingDurationHours: curingHours,
       timeZone: organizationResult.data?.timezone || "America/Sao_Paulo",
     };
   }
@@ -315,6 +333,9 @@ export async function buildPlanningQueue({ db, organizationId, input = {} }) {
     throw new OrderPlanningError("Pedido com produção iniciada ou concluída não pode ser replanejado.", 409);
   }
 
+  if (draft?.item?.id && !((itemsResult.data || []).some((item) => item.id === draft.item.id))) {
+    itemsResult.data = [...(itemsResult.data || []), draft.item];
+  }
   const itemGroups = new Map();
   for (const item of itemsResult.data || []) {
     const group = itemGroups.get(item.order_id) || [];
@@ -333,6 +354,9 @@ export async function buildPlanningQueue({ db, organizationId, input = {} }) {
       .in("id", pieceTypeIds)
     : { data: [], error: null };
   throwIfError(piecesResult.error, "Não foi possível carregar as peças da fila");
+  if (draft?.piece?.id && !((piecesResult.data || []).some((piece) => piece.id === draft.piece.id))) {
+    piecesResult.data = [...(piecesResult.data || []), draft.piece];
+  }
   const pieceById = new Map((piecesResult.data || []).map((piece) => [piece.id, piece]));
   const requirementsResult = pieceTypeIds.length
     ? await db.from("piece_type_molds")
@@ -347,6 +371,9 @@ export async function buildPlanningQueue({ db, organizationId, input = {} }) {
     const required = requiredMoldsByPiece.get(requirement.piece_type_id) || [];
     required.push(requirement.catalog_code);
     requiredMoldsByPiece.set(requirement.piece_type_id, required);
+  }
+  if (draft?.item?.piece_type_id && Array.isArray(draft.requiredMoldCodes)) {
+    requiredMoldsByPiece.set(draft.item.piece_type_id, [...draft.requiredMoldCodes]);
   }
 
   const configuredHorizon = positiveSetting(settingsResult.data?.planning_horizon_days, 365);
@@ -389,6 +416,7 @@ export async function buildPlanningQueue({ db, organizationId, input = {} }) {
       plans: [],
       queue: { replanOrderCount: 0, lockedOrderCount: startedOrderIds.size, infeasibleOrderIds: [] },
       removedTargetFromPlan: true,
+      calendarDays: [],
       generatedAt: new Date().toISOString(),
     };
   }
@@ -401,6 +429,7 @@ export async function buildPlanningQueue({ db, organizationId, input = {} }) {
     startDate: firstDate,
     endDate: lastDate,
     settings: settingsResult.data || { default_capacity_minutes: 480 },
+    persist: input.persistCalendarDays !== false,
   });
 
   const { existingSchedules, existingAllocations } = await loadExistingReservations({
@@ -429,8 +458,8 @@ export async function buildPlanningQueue({ db, organizationId, input = {} }) {
         requiresMoldConfig: ["braco", "pilar", "viga", "placa"].includes(piece.piece_kind),
         quantity: item.quantity,
         curingDays: DEFAULT_CURING_DAYS,
-        productionMinutesSnapshot: numberOrZero(item.production_minutes_snapshot) ||
-          numberOrZero(piece.production_minutes_per_unit),
+        productionMinutesSnapshot:
+          numberOrZero(item.production_minutes_snapshot) || numberOrZero(piece.production_minutes_per_unit),
       };
     });
     let plan;
@@ -466,6 +495,7 @@ export async function buildPlanningQueue({ db, organizationId, input = {} }) {
         orderId: order.id,
         scheduled_date: unit.castDate,
         positionCode: unit.positionCode,
+        productionMinutesSnapshot: unit.productionMinutesSnapshot,
         status: "planned",
       });
     }
@@ -482,6 +512,7 @@ export async function buildPlanningQueue({ db, organizationId, input = {} }) {
       infeasibleOrderIds: infeasiblePlans.map((entry) => entry.orderId),
     },
     removedTargetFromPlan: closedTargetExists,
+    calendarDays,
     generatedAt: new Date().toISOString(),
   };
 }

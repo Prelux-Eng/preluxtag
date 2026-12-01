@@ -1,9 +1,10 @@
 /*
  * Gera os marcos horários que acompanham cada unidade programada.
  *
- * O horário-base é uma configuração operacional, enquanto duração de
- * concretagem e cura vêm do catálogo de constantes da organização. O módulo
- * não consulta Supabase para poder ser exercitado isoladamente em Node.js.
+ * O horário-base vem da Engenharia; os minutos de concretagem vêm do snapshot
+ * do tipo de peça. Cura, preparação e acabamento continuam sendo calculados
+ * em suas próprias etapas. O módulo não consulta Supabase para ser testado
+ * isoladamente em Node.js.
  */
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -71,13 +72,119 @@ function addMinutes(instant, minutes) {
   return new Date(Date.parse(instant) + minutes * 60_000).toISOString();
 }
 
-/** Cria horários exatos e o intervalo em que a posição fica reservada. */
+function capacityForDate(calendarDays, date) {
+  const day = calendarDays.find((entry) => entry.date === date);
+  const capacity = Number(day?.capacity_minutes ?? day?.capacityMinutes ?? 0);
+  if (!day || !(day.is_working ?? day.isWorking) || !Number.isInteger(capacity) || capacity <= 0) {
+    fail(`A data ${date} não tem capacidade de produção no calendário.`);
+  }
+  return capacity;
+}
+
+/** Gera as etapas diárias e reserva a posição somente até o fim da concretagem. */
+export function buildDailyProductionSteps({
+  castDate,
+  finishDate,
+  preparationDates = [],
+  calendarDays = [],
+  productionMinutes,
+  curingDays = 2,
+  timeZone = "America/Sao_Paulo",
+  castStartTime = "08:00",
+  preparationWorkdays = 5,
+} = {}) {
+  if (!DATE_RE.test(castDate || "") || !DATE_RE.test(finishDate || "")) {
+    fail("Informe datas válidas para concretagem e acabamento.");
+  }
+  const cureDays = Number(curingDays);
+  if (!Number.isInteger(cureDays) || cureDays < 1 || cureDays > 365) {
+    fail("A cura precisa ter de 1 a 365 dias corridos.");
+  }
+  const prepDates = [...preparationDates];
+  const expectedPreparationDays = Number(preparationWorkdays);
+  if (!Number.isInteger(expectedPreparationDays) || expectedPreparationDays < 1) {
+    fail("A preparação precisa ter uma quantidade válida de dias úteis.");
+  }
+  if (prepDates.length && prepDates.length !== expectedPreparationDays) {
+    fail(`A preparação da forma precisa ocupar ${expectedPreparationDays} dias úteis.`);
+  }
+  for (const date of prepDates) capacityForDate(calendarDays, date);
+  const castCapacity = capacityForDate(calendarDays, castDate);
+  const castingMinutes = Number(productionMinutes);
+  if (!Number.isSafeInteger(castingMinutes) || castingMinutes < 1) {
+    fail("Informe os minutos de concretagem da unidade.");
+  }
+  if (castingMinutes > castCapacity) {
+    fail(`A concretagem de ${castingMinutes} minutos excede a capacidade de ${castCapacity} minutos em ${castDate}.`);
+  }
+  const finishCapacity = capacityForDate(calendarDays, finishDate);
+  const castingStartAt = zonedDateTimeToUtc(castDate, castStartTime, timeZone);
+  const castingEndAt = addMinutes(castingStartAt, castingMinutes);
+  const curingEndAt = addMinutes(castingEndAt, cureDays * 24 * 60);
+  const finishingStartAt = zonedDateTimeToUtc(finishDate, castStartTime, timeZone);
+  const finishingEndAt = addMinutes(finishingStartAt, finishCapacity);
+  const steps = [];
+
+  if (prepDates.length) {
+    const startDate = prepDates[0];
+    const endDate = prepDates.at(-1);
+    const endCapacity = capacityForDate(calendarDays, endDate);
+    const preparationStartAt = zonedDateTimeToUtc(startDate, castStartTime, timeZone);
+    const preparationEndAt = addMinutes(zonedDateTimeToUtc(endDate, castStartTime, timeZone), endCapacity);
+    if (preparationEndAt > castingStartAt) fail("A preparação precisa terminar antes da concretagem.");
+    steps.push({
+      stepKind: "preparacao",
+      sequence: steps.length + 1,
+      durationMinutes: null,
+      plannedStartAt: preparationStartAt,
+      plannedEndAt: preparationEndAt,
+      status: "planned",
+    });
+  }
+
+  steps.push(
+    {
+      stepKind: "concretagem",
+      sequence: steps.length + 1,
+      durationMinutes: castingMinutes,
+      plannedStartAt: castingStartAt,
+      plannedEndAt: castingEndAt,
+      status: "planned",
+    },
+    {
+      stepKind: "cura",
+      sequence: steps.length + 2,
+      durationMinutes: cureDays * 24 * 60,
+      plannedStartAt: castingEndAt,
+      plannedEndAt: curingEndAt,
+      status: "planned",
+    },
+    {
+      stepKind: "acabamento",
+      sequence: steps.length + 3,
+      durationMinutes: finishCapacity,
+      plannedStartAt: finishingStartAt,
+      plannedEndAt: finishingEndAt,
+      status: "planned",
+    },
+  );
+
+  return {
+    occupiedFromAt: steps[0].stepKind === "preparacao" ? steps[0].plannedStartAt : castingStartAt,
+    occupiedUntilAt: castingEndAt,
+    cureStartDate: dateInTimeZone(castingEndAt, timeZone),
+    cureEndDate: dateInTimeZone(curingEndAt, timeZone),
+    steps,
+  };
+}
+
+/** Helper de compatibilidade para horários legados de concretagem e cura. */
 export function buildProductionPhases({
   castDate,
   timeZone = "America/Sao_Paulo",
   castStartTime = "08:00",
   castingDurationMinutes = 120,
-  curingDurationHours = 12,
+  curingDurationHours = 48,
 } = {}) {
   const castingMinutes = parsePositiveNumber(castingDurationMinutes, "A duração da concretagem");
   const curingHours = parsePositiveNumber(curingDurationHours, "A duração da cura");
@@ -91,7 +198,8 @@ export function buildProductionPhases({
 
   return {
     occupiedFromAt: castingStartAt,
-    occupiedUntilAt: curingEndAt,
+    // A peça é retirada da posição ao acabar a concretagem; a cura acontece fora dela.
+    occupiedUntilAt: castingEndAt,
     cureStartDate: dateInTimeZone(castingEndAt, timeZone),
     cureEndDate: dateInTimeZone(curingEndAt, timeZone),
     steps: [
