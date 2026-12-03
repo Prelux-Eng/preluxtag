@@ -214,7 +214,7 @@ async function readPlanningData(db: ReturnType<typeof createAdminClient>, organi
   const itemPositions = [...new Set((allocationsResult.data || []).map((allocation) => allocation.mold_position_id).filter(Boolean))];
   const [pieceTypesResult, allocatedPositionsResult] = await Promise.all([
     pieceTypeIds.length
-      ? db.from("piece_types").select("id, code, name, piece_kind, dimension_x_cm, dimension_y_cm, dimension_z_cm, dimensions").eq("organization_id", organizationId).in("id", pieceTypeIds)
+      ? db.from("piece_types").select("id, code, name, piece_kind, dimension_x_cm, dimension_y_cm, dimension_z_cm, dimensions, custom_fields").eq("organization_id", organizationId).in("id", pieceTypeIds)
       : Promise.resolve({ data: [], error: null }),
     itemPositions.length
       ? db.from("mold_positions").select("id, code").eq("organization_id", organizationId).in("id", itemPositions)

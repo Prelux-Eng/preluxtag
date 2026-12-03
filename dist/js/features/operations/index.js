@@ -3,6 +3,8 @@
  * Apresenta o fluxo Pedido → Engenharia → Projeto → Produzir e mantém Cadastro
  * (obras, peças, formas e posições) como subtópico da entrada dos pedidos.
  */
+import { CHANNEL_PROFILES, CHANNEL_FIELDS, channelFieldKeys, normalizeChannelGeometry, calculateChannelMetrics } from "../../domain/channel-metrics.js";
+
 export function initializeOperations({ operationsRepository, listPieceMoldOptions, navigate }) {
   const $ = (id) => document.getElementById(id);
   // Estado temporário da tela; os registros definitivos permanecem no Supabase.
@@ -112,7 +114,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       </div>
       <div class="operations-status" id="operationsStatus">Carregando cadastros.</div>
       <section class="card operations-panel" id="operationsDataPanel">
-        <div class="operations-section-heading" id="operationsCadastroHeading" hidden><div><h3>Cadastro</h3><p>Obras, peças, catálogo de leito/lateral/braço/placa, formas e posições.</p></div><button class="btn" id="operationsReturnToOrders" type="button">Voltar ao pedido</button></div>
+        <div class="operations-section-heading" id="operationsCadastroHeading" hidden><div><h3>Cadastro</h3><p>Obras, peças, catálogo de leito/lateral/braço/placa/calha, formas e posições.</p></div><button class="btn" id="operationsReturnToOrders" type="button">Voltar ao pedido</button></div>
         <nav class="operations-tabs" id="operationsTabs" aria-label="Cadastro dentro da área Pedidos" hidden></nav>
         <div id="operationsTable"></div>
       </section>
@@ -152,6 +154,8 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     $("operationsModal").addEventListener("click", (event) => { if (event.target.id === "operationsModal") closeModal(); });
     $("operationsForm").addEventListener("submit", submitForm);
     $("operationsModalBody").addEventListener("change", (event) => {
+      if (event.target.matches("[data-channel-profile]")) { updateChannelPanel(event.target.dataset.channelProfile); return; }
+      if (event.target.id === "moldFormKind") updateMoldChannelFields();
       if (event.target.id === "allocationResourceKind") updateAllocationFields();
       if (event.target.id === "preparationStartDate" || event.target.id === "preparationMoldId") updatePreparationEnd();
       if (event.target.id === "orderWorkId") syncOrderClientHelp();
@@ -164,6 +168,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       if (event.target.id === "projectOrderId") refreshProjectSectionsForOrder();
     });
     $("operationsModalBody").addEventListener("input", (event) => {
+      if (event.target.matches("[data-channel-value]")) { refreshChannelMetrics(event.target.dataset.channelValue); return; }
       if (["dimensionXcm", "dimensionYcm", "dimensionZcm"].includes(event.target.id)) { updatePieceMetrics(); updatePieceName(); }
       if (["registrationDimensionX", "registrationDimensionY", "registrationDimensionZ"].includes(event.target.id)) {
         updateRegistrationMetrics();
@@ -245,11 +250,17 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
   }
 
   function pieceTypeLabel(value) {
-    return ({ braco: "Braço", pilar: "Pilar", viga: "Viga", placa: "Placa" })[value] || "Tipo pendente";
+    return ({ braco: "Braço", pilar: "Pilar", viga: "Viga", placa: "Placa", calha: "Calha" })[value] || "Tipo pendente";
   }
 
   // A peça é identificada pelo tipo e pelas dimensões solicitadas; o código fica nos vínculos internos.
   function pieceDisplayName(piece) {
+    if (piece?.piece_kind === "calha" || piece?.pieceKind === "calha") {
+      const g=piece.custom_fields?.channelGeometry || piece.channelGeometry;
+      const base=Number(g?.outerTopWidthCm || Number(g?.outerRadiusCm)*2 || piece.dimension_x_cm || piece.dimensionXcm);
+      const height=Number(g?.outerHeightCm || g?.outerRadiusCm || piece.dimension_z_cm || piece.dimensionZcm);
+      return g && base>0 && height>0 ? `Calha ${CHANNEL_PROFILES[g.profile] || g.profile} ${formatNumber(base,3)}×${formatNumber(height,3)}` : piece.display_name || piece.piece_name || piece.name || "Calha";
+    }
     if (!piece) return "Peça";
     const kind = piece.piece_kind || piece.pieceKind;
     const label = pieceTypeLabel(kind);
@@ -278,7 +289,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const values = [x, y, z].map((value) => formatNumber(value, 3));
     return String(piece.piece_kind || piece.pieceKind || "").toLowerCase() === "placa"
       ? "Largura " + values[0] + " cm · altura " + values[1] + " cm · espessura " + values[2] + " cm"
-      : "Seção " + values[0] + "×" + values[2] + " cm · comprimento Y " + values[1] + " cm";
+      : "Seção " + values[0] + "×" + values[2] + " cm · comprimento " + values[1] + " cm";
   }
 
   function pieceSummary(piece) {
@@ -292,6 +303,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
   }
 
   function pieceMoldSummary(piece) {
+    if (piece.piece_kind === "calha") return piece.mold_catalogs?.calha ? "Forma própria de calha" : "Aguardando forma própria";
     if (piece.piece_kind === "placa") return "Bancada plana · sem forma";
     const molds = piece.mold_catalogs || {};
     if (molds.braco) return escapeHtml(catalogLabel(molds.braco));
@@ -301,6 +313,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
 
   function calculatedVolumeCm3(piece) {
     if (piece.volume_cm3 != null) return Number(piece.volume_cm3);
+    if (piece.piece_kind === "calha") { try { return calculateChannelMetrics(piece.custom_fields?.channelGeometry).volumeCm3; } catch { return null; } }
     const dimensions = [piece.dimension_x_cm, piece.dimension_y_cm, piece.dimension_z_cm].map(Number);
     return dimensions.every((value) => Number.isFinite(value) && value > 0) ? dimensions.reduce((total, value) => total * value, 1) : null;
   }
@@ -312,10 +325,10 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const meaning = piece.piece_kind === "placa"
       ? "largura × altura × espessura"
       : piece.piece_kind === "braco"
-        ? "forma X × Z · comprimento Y"
+        ? "base × comprimento × altura"
         : ["pilar", "viga"].includes(piece.piece_kind)
-          ? "LEITO X × comprimento Y × LATERAL Z"
-          : "X × Y × Z";
+          ? "base (leito) × comprimento × altura (lateral)"
+          : "base × comprimento × altura";
     return `${values} cm<span class="muted">${meaning}</span>`;
   }
 
@@ -371,7 +384,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         <td>${escapeHtml(order.order_number || "Sem número")}<span class="muted">${order.items.reduce((total, item) => total + Number(item.quantity || 0), 0)} peças</span></td>
         <td>${escapeHtml(order.work_name || "Sem obra")}<span class="muted">${escapeHtml(order.client_name || "—")}</span></td>
         <td>${order.items.map((item) => `${escapeHtml(pieceSummary(item))} × ${Number(item.quantity)}`).join("<br>") || "—"}</td>
-        <td>${dateBR(order.start_date)}</td><td>${dateBR(order.requested_due_date)}</td><td>${badge(order.status)}${order.waitingForPosition ? '<span class="muted">Aguardando posicao</span>' : ""}</td>
+        <td>${dateBR(order.start_date)}</td><td>${dateBR(order.requested_due_date)}</td><td>${badge(order.status)}${order.waitingForMold ? '<span class="muted">Aguardando forma própria</span>' : order.waitingForPosition ? '<span class="muted">Aguardando posição</span>' : ""}</td>
         <td><div class="row-actions">${order.hasResourceAllocation ? '<span class="ops-badge warn" title="Os itens são preservados para manter o histórico das alocações.">Alocação registrada</span>' : actionButton("edit", order.id, "Editar")}${labeledOrders.has(order.id) ? actionButton("open-order-labels", order.id, "Etiquetas") : ""}${actionButton("delete-record", order.id, "Apagar")}</div></td>
       </tr>`).join("") : `<tr><td colspan="7" class="empty">Nenhum pedido encontrado.</td></tr>`;
     } else if (state.tab === "engineering") {
@@ -383,7 +396,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
           const kind = piece?.piece_kind;
           const options = kind === "placa" ? [] : moldCombinationsFor(kind || "");
           const molds = piece?.mold_catalogs || {};
-          const compatibility = kind === "placa"
+          const compatibility = kind === "calha" ? (molds.calha ? catalogLabel(molds.calha) : "Aguardando forma própria de calha") : kind === "placa"
             ? "Bancada plana · sem forma"
             : kind === "braco" && molds.braco
               ? catalogLabel(molds.braco)
@@ -632,7 +645,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     $("operationsTable").innerHTML = `<div class="operations-list-head"><div><h3>Posições físicas de produção</h3><p>Quatro posições fixas. A preparação e a concretagem ocupam a posição; a cura acontece fora dela. A forma permanece montada até troca ou desmontagem.</p></div><input class="search" id="operationsSearch" value="${escapeHtml(state.query)}" placeholder="Pesquisar posição ou pedido" aria-label="Pesquisar posições" /></div>
       ${setupStatus}
       <div class="table-wrap"><table class="operations-table"><thead><tr><th>Posição</th><th>Configuração</th><th>Status</th><th>Observações</th><th>Ações</th></tr></thead><tbody>${positionRows}</tbody></table></div>
-      <p class="operations-help">Braço usa a forma BRAÇO correspondente a X × Z. Pilar e Viga usam LEITO para X e LATERAL para Z; Y é o comprimento. A fila associa essas formas à primeira posição livre. Bancadas planas são reservadas para placas.</p>`;
+      <p class="operations-help">Braço usa a forma BRAÇO correspondente à base × altura. Pilar e Viga usam LEITO para a base e LATERAL para a altura. A fila associa essas formas à primeira posição livre. Bancadas planas são reservadas para placas.</p>`;
     $("operationsSearch").addEventListener("input", (event) => { state.query = event.target.value; renderTable(state.query); });
   }
 
@@ -742,12 +755,13 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       <div class="ops-form-grid">
         ${inputField("registrationPieceName", "Identificação automática", "", "text", { readonly: true })}
         <div class="ops-form-hint full">O nome é montado automaticamente com o tipo e as dimensões informadas.</div>
-        ${selectField("registrationPieceKind", "Tipo de peça", "", [["braco", "Braço"], ["pilar", "Pilar"], ["viga", "Viga"], ...(state.supportsFabio2 ? [["placa", "Placa"]] : [])], { required: true, placeholder: "Selecione o tipo" })}
+        ${selectField("registrationPieceKind", "Tipo de peça", "", [["braco", "Braço"], ["pilar", "Pilar"], ["viga", "Viga"], ["calha", "Calha"], ...(state.supportsFabio2 ? [["placa", "Placa"]] : [])], { required: true, placeholder: "Selecione o tipo" })}
+        ${channelFields("registration")}
         ${inputField("registrationQuantity", "Quantidade do pedido", "1", "number", { min: 1, step: 1, required: true })}
-        ${inputField("registrationDimensionX", "Dimensão X (cm)", "", "number", { min: 0.001, step: "0.001", required: true })}
-        ${inputField("registrationDimensionY", "Comprimento Y (cm)", "", "number", { min: 0.001, step: "0.001", required: true })}
-        ${inputField("registrationDimensionZ", "Dimensão Z (cm)", "", "number", { min: 0.001, step: "0.001", required: true })}
-        <div class="ops-form-hint full" id="registrationPositionHint" aria-live="polite">Pilar e viga: X localiza o leito, Z a lateral e Y é o comprimento. Braço: X × Z localiza a forma fixa. Placa: X largura, Y altura, Z espessura; usa bancada plana.</div>
+        ${inputField("registrationDimensionX", "Base (cm)", "", "number", { min: 0.001, step: "0.001", required: true })}
+        ${inputField("registrationDimensionY", "Comprimento (cm)", "", "number", { min: 0.001, step: "0.001", required: true })}
+        ${inputField("registrationDimensionZ", "Altura (cm)", "", "number", { min: 0.001, step: "0.001", required: true })}
+        <div class="ops-form-hint full" id="registrationPositionHint" aria-live="polite">Pilar e viga: a base localiza o leito e a altura localiza a lateral. Braço: base × altura localiza a forma fixa. Placa: largura, altura e espessura; usa bancada plana.</div>
         <div class="ops-form-hint full">O prazo considera concretagem, cura e acabamento. Se a forma ainda não estiver pronta, inclui também a preparação antes da concretagem.</div>
         <div class="ops-computed-metrics full" aria-live="polite"><div><small>Volume</small><strong id="registrationVolumeM3">—</strong><span>m³</span></div><div><small>Peso estimado</small><strong id="registrationWeightKg">—</strong><span>kg</span></div></div>
         ${textareaField("registrationPieceObservations", "Observações da peça")}
@@ -819,6 +833,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const x = normalizeMeasure(xValue);
     const z = normalizeMeasure(zValue);
     if (!kind || x == null || z == null || x <= 0 || z <= 0) return null;
+    if (kind === "calha") return { codes: [], label: "Calha · forma própria por perfil e medidas" };
     if (kind === "placa") return { codes: [], label: "PLACA · BANCADA PLANA" };
     const catalog = state.data?.moldCatalog || [];
     if (kind === "pilar" || kind === "viga") {
@@ -838,6 +853,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
   }
 
   function updateRegistrationPieceName() {
+    if ($("registrationPieceKind")?.value === "calha") { refreshChannelMetrics("registration"); return; }
     const field = $("registrationPieceName");
     if (!field) return;
     const kind = $("registrationPieceKind")?.value;
@@ -850,11 +866,12 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
   }
   function updateRegistrationMoldFields() {
     const kind = $("registrationPieceKind")?.value;
+    toggleChannelMode("registration",kind === "calha");
     const isPlate = kind === "placa";
     const labels = {
-      registrationDimensionX: isPlate ? "Largura X (cm) · PLACA" : kind === "braco" ? "Dimensão X (cm) · BRAÇO" : "Dimensão X (cm) · LEITO",
-      registrationDimensionY: isPlate ? "Altura Y (cm) · PLACA" : "Comprimento Y (cm)",
-      registrationDimensionZ: isPlate ? "Espessura Z (cm) · PLACA" : kind === "braco" ? "Dimensão Z (cm) · BRAÇO" : "Dimensão Z (cm) · LATERAL",
+      registrationDimensionX: isPlate ? "Largura (cm) · PLACA" : kind === "braco" ? "Base (cm) · BRAÇO" : "Base (cm) · LEITO",
+      registrationDimensionY: isPlate ? "Altura (cm) · PLACA" : "Comprimento (cm)",
+      registrationDimensionZ: isPlate ? "Espessura (cm) · PLACA" : kind === "braco" ? "Altura (cm) · BRAÇO" : "Altura (cm) · LATERAL",
     };
     for (const [id, labelText] of Object.entries(labels)) {
       const label = document.querySelector(`label[for="${id}"]`);
@@ -866,6 +883,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
 
   function updateRegistrationPositionHint() {
     const kind = $("registrationPieceKind")?.value;
+    if (kind === "calha") { if ($("registrationPositionHint")) $("registrationPositionHint").textContent="A forma própria deve corresponder ao perfil e a todas as medidas. Sem correspondência, o pedido fica aguardando forma."; return; }
     const x = $("registrationDimensionX")?.value;
     const z = $("registrationDimensionZ")?.value;
     const mold = resolveRegistrationMolds(kind, x, z);
@@ -880,20 +898,21 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       ? "Escolha o tipo e informe X e Z para localizar a forma compatível automaticamente."
       : kind === "placa"
         ? availablePositions.length
-          ? "Placa sem forma: X é largura, Y é altura e Z é espessura. O Planejamento usará a bancada plana cadastrada."
-          : "Placa sem forma: X é largura, Y é altura e Z é espessura. Cadastre uma posição como bancada plana; o pedido poderá ser salvo e ficará aguardando posição."
+          ? "Placa sem forma: informe largura, altura e espessura. O Planejamento usará a bancada plana cadastrada."
+          : "Placa sem forma: informe largura, altura e espessura. Cadastre uma posição como bancada plana; o pedido poderá ser salvo e ficará aguardando posição."
       : !x || !z
-        ? "Informe X e Z para localizar a forma; Y é o comprimento e também participa do volume e do peso."
+        ? "Informe base e altura para localizar a forma; o comprimento também participa do volume e do peso."
         : !mold
           ? kind === "braco"
             ? "Não existe forma fixa de braço com as medidas X × Z no catálogo. Confira o catálogo antes de salvar."
-            : "Não existe no catálogo a combinação LEITO X + LATERAL Z. Confira as medidas cadastradas antes de salvar."
+            : "Não existe no catálogo a combinação LEITO (base) + LATERAL (altura). Confira as medidas cadastradas antes de salvar."
           : availablePositions.length
             ? `${mold.label}. O planejamento associa essa forma a uma das ${availablePositions.length} posições físicas e escolhe uma livre no período.`
             : `${mold.label}. Não há posição física disponível agora; o item poderá ser salvo aguardando posição.`;
   }
 
   function updateRegistrationMetrics() {
+    if ($("registrationPieceKind")?.value === "calha") { refreshChannelMetrics("registration"); return; }
     const x = Number($("registrationDimensionX")?.value);
     const y = Number($("registrationDimensionY")?.value);
     const z = Number($("registrationDimensionZ")?.value);
@@ -1121,18 +1140,19 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     if (!ensureStage4()) return;
     if (piece?.piece_kind === "placa" && !ensureFabio2()) return;
     const molds = piece?.mold_catalogs || {};
-    const typeOptions = [["braco", "Braço"], ["pilar", "Pilar"], ["viga", "Viga"], ...(state.supportsFabio2 ? [["placa", "Placa"]] : [])];
+    const typeOptions = [["braco", "Braço"], ["pilar", "Pilar"], ["viga", "Viga"], ["calha", "Calha"], ...(state.supportsFabio2 ? [["placa", "Placa"]] : [])];
     const isPlate = piece?.piece_kind === "placa";
     const armOptions = catalogChoices("BRACO");
     const combinations = moldCombinationsFor(piece?.piece_kind || "pilar");
     const selectedPair = molds.leito && molds.lateral ? `${molds.leito}|${molds.lateral}` : "";
-    const dimensionXLabel = isPlate ? "Largura (cm)" : "Dimensão X (cm)";
-    const dimensionYLabel = isPlate ? "Altura (cm)" : "Comprimento Y (cm)";
-    const dimensionZLabel = isPlate ? "Espessura (cm)" : "Dimensão Z (cm)";
+    const dimensionXLabel = isPlate ? "Largura (cm)" : "Base (cm)";
+    const dimensionYLabel = isPlate ? "Altura (cm)" : "Comprimento (cm)";
+    const dimensionZLabel = isPlate ? "Espessura (cm)" : "Altura (cm)";
     const body = `<div class="ops-form-grid">
       <div class="ops-form-hint full">${piece ? `Peça ${escapeHtml(pieceDisplayName(piece))}.` : "A identificação é montada pelo tipo e pelas dimensões da peça."}</div>
       ${inputField("name", "Identificação automática", piece ? pieceDisplayName(piece) : "", "text", { readonly: true })}
-      ${selectField("pieceKind", "Tipo de peça", piece?.piece_kind || "", typeOptions, { required: true, placeholder: "Selecione braço, pilar, viga ou placa" })}
+      ${selectField("pieceKind", "Tipo de peça", piece?.piece_kind || "", typeOptions, { required: true, placeholder: "Selecione braço, pilar, viga, placa ou calha" })}
+      ${channelFields("piece", piece?.custom_fields?.channelGeometry)}
       ${inputField("dimensionXcm", dimensionXLabel, piece?.dimension_x_cm ?? "", "number", { min: 0.001, step: "0.001", required: true })}
       ${inputField("dimensionYcm", dimensionYLabel, piece?.dimension_y_cm ?? "", "number", { min: 0.001, step: "0.001", required: true })}
       ${inputField("dimensionZcm", dimensionZLabel, piece?.dimension_z_cm ?? "", "number", { min: 0.001, step: "0.001", required: true })}
@@ -1153,17 +1173,85 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     updatePieceName();
   }
 
+
+  function channelFields(prefix, geometry={}) {
+    geometry ||= {};
+    const profile=geometry.profile || "u_retangular";
+    return '<div class="ops-form-grid full" id="'+prefix+'ChannelPanel" hidden>'+selectField(prefix+'ChannelProfile','Perfil da calha',profile,Object.entries(CHANNEL_PROFILES),{required:true})+
+      Object.entries(CHANNEL_FIELDS).map(([key,label])=>inputField(prefix+'Channel_'+key,label,geometry[key]??'', 'number',{min:key.includes('Bottom')?0:0.001,step:'0.001',required:true})).join('')+
+      '<div class="ops-form-hint full" id="'+prefix+'ChannelHelp">Seção constante: área externa menos o vão interno, multiplicada pelo comprimento. Medidas em centímetros; volume em m³. Para seção especial, informe a área líquida do desenho.</div></div>';
+  }
+  function updateChannelPanel(prefix) {
+    const panel=$(prefix+'ChannelPanel'); if(!panel)return;
+    const profile=$(prefix+'ChannelProfile'); profile.dataset.channelProfile=prefix;
+    const keys=channelFieldKeys(profile.value);
+    for(const key of Object.keys(CHANNEL_FIELDS)) {
+      const field=$(prefix+'Channel_'+key); const visible=keys.includes(key);
+      field.closest('.field').hidden=!visible; field.disabled=panel.hidden || !visible;
+      field.dataset.channelValue=prefix;
+    }
+    profile.disabled=panel.hidden;
+    refreshChannelMetrics(prefix);
+  }
+  function readChannelGeometry(prefix) {
+    const profile=$(prefix+'ChannelProfile').value;
+    return normalizeChannelGeometry(Object.fromEntries([['profile',profile],...channelFieldKeys(profile).map(key=>[key,$(prefix+'Channel_'+key).value])]));
+  }
+  function toggleChannelMode(prefix, enabled) {
+    const panel=$(prefix+'ChannelPanel'); if(!panel)return;
+    panel.hidden=!enabled;
+    const ids=prefix==='registration'?['registrationDimensionX','registrationDimensionY','registrationDimensionZ']:['dimensionXcm','dimensionYcm','dimensionZcm'];
+    for(const id of ids){const field=$(id);if(!field)continue;field.closest('.field').hidden=enabled;field.required=!enabled;}
+    updateChannelPanel(prefix);
+  }
+  function updateMoldChannelFields() {
+    const isChannel=$("moldFormKind")?.value==='calha';
+    $("moldChannelPanel").hidden=!isChannel;
+    $("catalogCode").closest('.field').hidden=isChannel;
+    $("catalogCode").required=!isChannel;
+    $("cycleMinutesPerUnit").closest('.field').hidden=isChannel;
+    const creatingChannel=isChannel && !$("moldFormKind").disabled;
+    $("status").closest('.field').hidden=creatingChannel;
+    $("observations").closest('.field').hidden=creatingChannel;
+    updateChannelPanel('mold');
+  }
+  function refreshChannelMetrics(prefix) {
+    if($(prefix+'ChannelPanel')?.hidden)return;
+    let metrics=null,g=null;
+    try {g=readChannelGeometry(prefix);metrics=calculateChannelMetrics(g);} catch(error) {
+      const help=$(prefix+'ChannelHelp');if(help)help.textContent=error.message;
+    }
+    if(prefix==='mold')return;
+    const isRegistration=prefix==='registration';
+    const nameField=$(isRegistration?'registrationPieceName':'name');
+    const volumeField=$(isRegistration?'registrationVolumeM3':'pieceVolumeM3');
+    const weightField=$(isRegistration?'registrationWeightKg':'pieceWeightKg');
+    if(volumeField)volumeField.textContent=metrics?formatNumber(metrics.volumeM3,6):'—';
+    if(weightField)weightField.textContent=metrics?formatNumber(metrics.weightKg,3):'—';
+    if(!metrics){if(nameField)nameField.value='';return;}
+    const base=g.outerTopWidthCm || g.outerRadiusCm*2, height=g.outerHeightCm || g.outerRadiusCm;
+    const ids=isRegistration?['registrationDimensionX','registrationDimensionY','registrationDimensionZ']:['dimensionXcm','dimensionYcm','dimensionZcm'];
+    [base,g.lengthCm,height].forEach((value,index)=>{if($(ids[index]))$(ids[index]).value=value;});
+    if(nameField)nameField.value=pieceDisplayName({piece_kind:'calha',channelGeometry:g});
+    $(prefix+'ChannelHelp').textContent='Área líquida '+formatNumber(metrics.areaCm2,3)+' cm². A forma deve ter o mesmo perfil, vão e comprimento. Para seção especial, a área deve vir do desenho.';
+  }
+
   function openMoldForm(mold = null) {
     if (!ensureStage4()) return;
     const moldOptions = (state.data.moldCatalog || []).map((item) => [item.code, `${item.mold_type === "BRACO" ? "BRAÇO" : item.mold_type} ${item.measure_label} cm`]);
     const body = `<div class="ops-form-grid">
+      ${selectField("moldFormKind", "Tipo de cadastro", mold?.mold_type === "CALHA" ? "calha" : "catalogo", [["catalogo", "Forma do catálogo"], ["calha", "Forma própria de calha"]])}
+      ${channelFields("mold",mold?.channel_geometry)}
       ${selectField("catalogCode", "Forma do catálogo fixo", mold?.catalog_code || "", moldOptions, { required: true, placeholder: "Selecione tipo e medida" })}
       ${inputField("cycleMinutesPerUnit", "Ciclo (min/un.)", mold?.cycle_minutes_per_unit ?? "", "number", { min: 1, step: 1, optional: true })}
       ${selectField("status", "Status", mold?.status || "ativo", [["ativo", "Ativo"], ["manutencao", "Manutenção"], ["bloqueado", "Bloqueado"], ["retirado", "Retirado"]])}
       <div class="ops-form-hint">A preparação dura ${state.supportsFabio2 ? "cinco dias úteis" : "sete dias corridos"} e precisa ser aprovada antes da produção.</div>
       ${textareaField("observations", "Observações", mold?.observations || "")}
     </div>`;
-    openModal(mold ? "Editar forma" : "Nova forma", "Tipo e medida vêm do catálogo fixo; o identificador é gerado pelo sistema.", body, "mold", mold);
+    openModal(mold ? "Editar forma" : "Nova forma", "Para calhas, cadastre o perfil e as medidas completas da forma própria.", body, "mold", mold);
+    $("moldFormKind").disabled=Boolean(mold);
+    updateMoldChannelFields();
+    if(mold?.mold_type === "CALHA") for(const field of $("moldChannelPanel").querySelectorAll("input,select")) field.disabled=true;
   }
 
   function openPositionForm(position) {
@@ -1201,10 +1289,11 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
 
   function updatePieceMoldFields() {
     const kind = $("pieceKind")?.value;
+    toggleChannelMode("piece",kind === "calha");
     const dimensionLabels = {
-      dimensionXcm: kind === "placa" ? "Largura (cm)" : kind === "braco" ? "Dimensão X (cm) · BRAÇO" : "Dimensão X (cm) · LEITO",
-      dimensionYcm: kind === "placa" ? "Altura (cm)" : "Comprimento Y (cm)",
-      dimensionZcm: kind === "placa" ? "Espessura (cm)" : kind === "braco" ? "Dimensão Z (cm) · BRAÇO" : "Dimensão Z (cm) · LATERAL",
+      dimensionXcm: kind === "placa" ? "Largura (cm)" : kind === "braco" ? "Base (cm) · BRAÇO" : "Base (cm) · LEITO",
+      dimensionYcm: kind === "placa" ? "Altura (cm)" : "Comprimento (cm)",
+      dimensionZcm: kind === "placa" ? "Espessura (cm)" : kind === "braco" ? "Altura (cm) · BRAÇO" : "Altura (cm) · LATERAL",
     };
     for (const [id, labelText] of Object.entries(dimensionLabels)) {
       const label = document.querySelector(`label[for="${id}"]`);
@@ -1228,7 +1317,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       `<option value="${escapeHtml(value)}">${escapeHtml(label)}</option>`).join("")}`;
     pair.value = options.some(([value]) => value === selectedOption) ? selectedOption : "";
     const isArm = kind === "braco";
-    const isPlate = kind === "placa";
+    const isPlate = kind === "placa" || kind === "calha";
     armField.hidden = !isArm || isPlate;
     pairField.hidden = isArm || isPlate;
     arm.required = isArm;
@@ -1239,6 +1328,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
   }
 
   function updatePieceName() {
+    if ($("pieceKind")?.value === "calha") { refreshChannelMetrics("piece"); return; }
     const field = $("name");
     if (!field) return;
     const kind = $("pieceKind")?.value;
@@ -1250,6 +1340,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       : "";
   }
   function updatePieceMetrics() {
+    if ($("pieceKind")?.value === "calha") { refreshChannelMetrics("piece"); return; }
     const x = Number(String($("dimensionXcm")?.value || "").replace(",", "."));
     const y = Number(String($("dimensionYcm")?.value || "").replace(",", "."));
     const z = Number(String($("dimensionZcm")?.value || "").replace(",", "."));
@@ -1591,6 +1682,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         orderId: form.dataset.orderId,
         pieceName: formValue(form, "registrationPieceName"),
         pieceKind: kind,
+        ...(kind === "calha" ? {channelGeometry: readChannelGeometry("registration")} : {}),
         quantity: Number(formValue(form, "registrationQuantity")),
         dimensionXcm: x,
         dimensionYcm: y,
@@ -1603,13 +1695,13 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       renderRegistrationDeadline(response?.planning || {});
       const positions = response?.planning?.positionCodes || response?.registration?.positionCodes || [];
       const pieceName = response?.pieceName || pieceDisplayName({ piece_kind: kind, dimensionXcm: x, dimensionYcm: y, dimensionZcm: z });
-      const typeLabels = { braco: "Braço", pilar: "Pilar", viga: "Viga", placa: "Placa" };
+      const typeLabels = { braco: "Braço", pilar: "Pilar", viga: "Viga", placa: "Placa", calha: "Calha" };
       savedItems.push({
         name: pieceName,
         kindLabel: typeLabels[kind],
         quantity: Number(formValue(form, "registrationQuantity")),
         dimensions: `${formatNumber(x, 3)} × ${formatNumber(y, 3)} × ${formatNumber(z, 3)} cm`,
-        planningLabel: response?.planning?.simulatedOnly
+        planningLabel: response?.planning?.waitingForMold ? "Aguardando forma própria" : response?.planning?.simulatedOnly
           ? "Orçamento · sem reserva; simule no Planejamento"
           : response?.planning?.waitingForPosition
           ? "Aguardando posição livre"
@@ -1843,6 +1935,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         const pieceRecord = {
           id,
           name: formValue(form, "name"),
+          ...(pieceKind === "calha" ? {channelGeometry:readChannelGeometry("piece")} : {}),
           dimensionXcm: formValue(form, "dimensionXcm"),
           dimensionYcm: formValue(form, "dimensionYcm"),
           dimensionZcm: formValue(form, "dimensionZcm"),
@@ -1862,7 +1955,10 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         else if (response?.planning?.committed) savedNotice = `Peça ${pieceDisplay} salva e planejamento recalculado.`;
         else savedNotice = `Peça ${pieceDisplay} salva.`;
       } else if (kind === "mold") {
-        await operationsRepository.saveMold({
+        if (!id && $("moldFormKind")?.value === "calha") {
+          const response=await operationsRepository.saveChannelMold({channelGeometry:readChannelGeometry("mold")});
+          savedNotice=response?.planning?.warning || "Forma própria de calha cadastrada; compatibilidades atualizadas.";
+        } else await operationsRepository.saveMold({
           id,
           catalogCode: formValue(form, "catalogCode"),
           cycleMinutesPerUnit: formValue(form, "cycleMinutesPerUnit"),
