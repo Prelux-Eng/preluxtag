@@ -7,6 +7,7 @@
  */
 import { addDays, normalizeDate, PlannerError } from "./planner.js";
 import { calculatePieceMetrics } from "./piece-metrics.js";
+import { calculateChannelMetrics } from "./channel-metrics.js";
 import { validateEngineeringParameters } from "./engineering-domain.js";
 
 const DEFAULT_ENGINEERING_PARAMETERS = Object.freeze({
@@ -34,7 +35,7 @@ export const FACTORY_RULES = Object.freeze({
 const CLOSED_STATUSES = new Set(["cancelado", "entregue", "concluido"]);
 const FIRM_STATUSES = new Set(["aprovado", "em_producao", "atrasado"]);
 const SIMULATED_STATUSES = new Set(["orcamento", ...FIRM_STATUSES]);
-const PIECE_KINDS = new Set(["braco", "pilar", "viga", "placa"]);
+const PIECE_KINDS = new Set(["braco", "pilar", "viga", "placa", "calha"]);
 
 function differenceInDays(start, end) {
   return Math.round((Date.parse(end + "T00:00:00Z") - Date.parse(start + "T00:00:00Z")) / 86_400_000);
@@ -69,6 +70,10 @@ function configurationFor(item) {
     if (codes.length) throw new PlannerError("Placa não pode exigir molde.");
     return { kind: "placa", codes: [], key: "placa" };
   }
+  if (kind === "calha") {
+    if (codes.length > 1 || codes.some((code) => !code.startsWith("CALHA_"))) throw new PlannerError("Calha exige uma forma própria compatível.");
+    return { kind: "calha", codes, key: codes.length ? `calha:${codes[0]}` : null, waitingForMold: !codes.length };
+  }
   if (kind === "braco") {
     if (codes.length !== 1 || !codes[0].startsWith("BRACO_")) {
       throw new PlannerError("Braço precisa de um molde BRAÇO do catálogo.");
@@ -85,6 +90,7 @@ function configurationFor(item) {
 function configurationFromCatalogCodes(rawCodes) {
   if (!Array.isArray(rawCodes)) return null;
   const codes = rawCodes.map((code) => String(code).toUpperCase()).sort();
+  if (codes.length === 1 && codes[0].startsWith("CALHA_")) return `calha:${codes[0]}`;
   if (codes.length === 1 && codes[0].startsWith("BRACO_")) return `braco:${codes[0]}`;
   if (codes.length === 2 && codes.some((code) => code.startsWith("LEITO_")) &&
       codes.some((code) => code.startsWith("LATERAL_"))) return `pilar_viga:${codes.join("|")}`;
@@ -183,7 +189,9 @@ function normalizedOrders(orders) {
       const x = item.dimensionXcm ?? item.dimension_x_cm;
       const y = item.dimensionYcm ?? item.dimension_y_cm;
       const z = item.dimensionZcm ?? item.dimension_z_cm;
-      const metrics = x == null && y == null && z == null
+      const metrics = config.kind === "calha"
+        ? calculateChannelMetrics({ ...item.channelGeometry, concreteDensityKgM3: engineeringParameters.concreteDensityKgM3 })
+        : x == null && y == null && z == null
         ? null // Tipos legados podem não ter dimensões; não inventamos volume.
         : calculatePieceMetrics({
           x,
@@ -298,7 +306,8 @@ function candidateFor(
   castingsByDate,
   productionMinutesByDate,
 ) {
-  if (!position.available || position.plateOnly !== (item.config.kind === "placa")) return null;
+  if (item.config.waitingForMold || !position.available || position.plateOnly !== (item.config.kind === "placa")) return null;
+  if (item.config.kind === "calha" && item.config.ownerCode && item.config.ownerCode !== position.code) return null;
   const firstIndex = calendar.working.findIndex((date) => date >= startDate);
   if (firstIndex < 0) return null;
   const horizonEnd = addDays(startDate, FACTORY_RULES.planningHorizonDays - 1);
@@ -380,6 +389,10 @@ export function simulateProject({ calendarDays, positions, orders, existingReser
     ? normalizeDate(earliestSchedulingDate, "primeira data de programação")
     : null;
   const positionStates = normalizedPositions(positions, existingReservations, schedulingFloor ?? calendar.firstDate);
+  // Uma forma própria não pode ser duplicada em posições simultâneas.
+  // Conserva a posição escolhida para a forma durante este horizonte da fila.
+  const channelOwners = new Map(positionStates.filter((position) => position.initialConfig?.startsWith("calha:"))
+    .map((position) => [position.initialConfig, position.code]));
   if (queue.length && (!positionStates.length || !positionStates.some((position) => position.available))) {
     throw new PlannerError("Não há posição de produção disponível.");
   }
@@ -423,6 +436,7 @@ export function simulateProject({ calendarDays, positions, orders, existingReser
     for (const item of order.items) {
       totalRequested += item.quantity;
       for (let sequence = 1; sequence <= item.quantity; sequence += 1) {
+        if (item.config.kind === "calha") item.config.ownerCode = channelOwners.get(item.config.key);
         const candidate = bestCandidate(
           positionStates,
           item,
@@ -438,11 +452,11 @@ export function simulateProject({ calendarDays, positions, orders, existingReser
             (calendar.capacityByDate.get(date) || 0) >= item.productionMinutesSnapshot
           );
           conflicts.push({
-            type: canFitAnyWorkingDay ? "position" : "capacity",
+            type: item.config.waitingForMold ? "mold" : canFitAnyWorkingDay ? "position" : "capacity",
             itemId: item.id,
             unitSequence: sequence,
             productionMinutesSnapshot: item.productionMinutesSnapshot,
-            message: canFitAnyWorkingDay
+            message: item.config.waitingForMold ? "Calha aguardando forma própria com o mesmo perfil e medidas." : canFitAnyWorkingDay
               ? "Nenhuma posição compatível com capacidade diária disponível cabe no horizonte de simulação."
               : `A carga de concretagem de ${item.productionMinutesSnapshot} minutos excede a capacidade diária disponível no calendário.`,
           });
@@ -460,6 +474,7 @@ export function simulateProject({ calendarDays, positions, orders, existingReser
           continue;
         }
         reserve(candidate, item, castingsByDate, productionMinutesByDate);
+        if (item.config.kind === "calha") channelOwners.set(item.config.key, candidate.position.code);
         totalVolumeM3 += item.metrics?.volumeM3 ?? 0;
         totalWeightKg += item.metrics?.weightKg ?? 0;
         totalProductionMinutes += item.productionMinutesSnapshot;
