@@ -1,3 +1,4 @@
+import { calculateChannelMetrics } from "./channel-metrics.js";
 /*
  * Casos de uso de leitura da Engenharia.
  * A camada compõe repositório e domínio, sem conhecer Request/Response.
@@ -67,7 +68,7 @@ export async function getEngineeringConfiguration(
 
   const parameters = toDomainParameters(parameterRow);
   const moldOptions = Object.fromEntries(
-    ["braco", "pilar", "viga", "placa"].map((pieceKind) => [
+    ["braco", "pilar", "viga", "placa", "calha"].map((pieceKind) => [
       pieceKind,
       buildMoldOptions(pieceKind, moldCatalog),
     ]),
@@ -90,11 +91,11 @@ export async function calculateEngineeringPieceMetrics(
 ) {
   const { parameterVersion, parameters } = await getCurrentEngineeringParameters(db, organizationId, repository);
   const kind = String(pieceKind ?? "").trim().toLocaleLowerCase("pt-BR");
-  if (!["braco", "pilar", "viga", "placa"].includes(kind)) {
+  if (!["braco", "pilar", "viga", "placa", "calha"].includes(kind)) {
     throw new EngineeringValidationError("Selecione braço, pilar, viga ou placa.", 400);
   }
 
-  const metrics = kind === "placa"
+  const metrics = kind === "calha" ? calculateChannelMetrics({ ...dimensions, concreteDensityKgM3: parameters.concreteDensityKgM3 }) : kind === "placa"
     ? calculatePlateMetrics({ ...dimensions, concreteDensityKgM3: parameters.concreteDensityKgM3 })
     : calculatePieceMetrics({ ...dimensions, concreteDensityKgM3: parameters.concreteDensityKgM3 });
 
