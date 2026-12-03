@@ -17,7 +17,7 @@ export const engineeringRepository = Object.freeze({
   getMoldCatalog(db) {
     return db
       .from("mold_catalog")
-      .select("code, mold_type, measure_label, sort_order")
+      .select("code, mold_type, measure_label, sort_order, channel_geometry")
       .order("sort_order", { ascending: true });
   },
 

@@ -11,6 +11,7 @@ import { calculatePieceMetrics } from "../_shared/piece-metrics.js";
 import { calculatePlateMetrics } from "../_shared/plate-metrics.js";
 import { getCurrentEngineeringParameters } from "../_shared/engineering-service.js";
 import { formatPieceDetails, formatPieceName } from "../_shared/piece-naming.js";
+import { calculateChannelMetrics, normalizeChannelGeometry } from "../_shared/channel-metrics.js";
 import { addOrderPieceItem, createOrderHeader, createOrderPieceRegistration } from "../_shared/registration-service.js";
 import { nextRegistrationCode } from "../_shared/registration-codes.js";
 import { createAdminClient } from "../_shared/supabaseClient.js";
@@ -175,7 +176,7 @@ async function readOperationsData(db: any, organizationId: string) {
       .eq("organization_id", organizationId).order("start_date", { ascending: false }).limit(1000),
     db.from("resource_allocations").select("id, resource_kind, mold_id, resource_name, order_item_id, start_date, end_date, status, conflict_reason, conflict_responsible, observations, created_at, updated_at")
       .eq("organization_id", organizationId).order("start_date", { ascending: false }).limit(2000),
-    db.from("mold_catalog").select("code, mold_type, measure_label, sort_order").order("sort_order"),
+    db.from("mold_catalog").select("code, mold_type, measure_label, sort_order, channel_geometry").order("sort_order"),
     db.from("piece_type_molds").select("piece_type_id, role, catalog_code")
       .eq("organization_id", organizationId).limit(5000),
     db.from("mold_positions").select("id, code, status, notes, configuration_kind, braco_catalog_code, leito_catalog_code, lateral_catalog_code")
@@ -304,6 +305,11 @@ async function readOperationsData(db: any, organizationId: string) {
       client_name: clientById.get(order.client_id) || "",
       work_name: workById.get(order.work_id) || "",
       items: itemsByOrder.get(order.id) || [],
+      waitingForMold: (itemsByOrder.get(order.id) || []).some((item: any) => {
+        const piece: any = pieceById.get(item.piece_type_id);
+        const code = moldCatalogsByPiece.get(item.piece_type_id)?.calha;
+        return piece?.piece_kind === "calha" && !molds.some((mold: any) => mold.catalog_code === code && mold.status === "ativo");
+      }),
       hasResourceAllocation: (itemsByOrder.get(order.id) || []).some((item) => allocatedItemIds.has(item.id)),
       waitingForPosition: !["cancelado", "entregue", "concluido"].includes(order.status) && (itemsByOrder.get(order.id) || []).some((item) =>
         (unitsByItem.get(item.id) || 0) < Number(item.quantity)
@@ -318,6 +324,7 @@ async function readOperationsData(db: any, organizationId: string) {
     })),
     molds: molds.map((mold: any) => ({
       ...mold,
+      channel_geometry: catalogByCode.get(mold.catalog_code)?.channel_geometry || null,
       catalog_label: catalogByCode.has(mold.catalog_code)
         ? `${catalogByCode.get(mold.catalog_code).mold_type} ${catalogByCode.get(mold.catalog_code).measure_label} cm`
         : null,
@@ -432,6 +439,27 @@ async function handler(request: Request) {
     const organizationId = config.organizationId;
 
     if (action === "bootstrap") return json({ ok: true, ...(await readOperationsData(db, organizationId)) });
+
+    if (action === "save_channel_mold" ||
+      (["add_order_piece_item", "save_piece_type"].includes(action) && input.pieceKind === "calha")) {
+      const geometry = normalizeChannelGeometry(input.channelGeometry);
+      const isMold = action === "save_channel_mold";
+      const { data, error } = isMold
+        ? await db.rpc("save_channel_mold", { p_org_id: organizationId, p_geometry: geometry })
+        : await db.rpc("save_channel_piece", {
+          p_org_id: organizationId,
+          p_record: { id: input.id || null, channelGeometry: geometry,
+            observations: input.pieceObservations ?? input.observations ?? "", itemObservations: input.itemObservations || "" },
+          p_order_id: action === "add_order_piece_item" ? input.orderId : null,
+          p_quantity: action === "add_order_piece_item" ? input.quantity : null,
+        });
+      if (error) throwDbError(error, "Não foi possível salvar a calha ou sua forma.");
+      let planning: Record<string, unknown>;
+      try { planning = await replanOpenQueue(db, organizationId); }
+      catch (error) { planning = { committed: false, warning: error instanceof Error ? error.message : "Cadastro salvo; planejamento pendente." }; }
+      if (!isMold && data?.waitingForMold) planning = { ...planning, waitingForMold: true, warning: "Calha salva aguardando forma própria com o mesmo perfil e medidas." };
+      return json({ ok: true, ...(isMold ? { mold: data } : data), planning });
+    }
 
     if (action === "record_production_label_prints") {
       const idempotencyKey = textValue(input.idempotencyKey, "a chave da solicitação", 36, true);
@@ -706,7 +734,9 @@ async function handler(request: Request) {
         z: input.z ?? input.dimensionZ ?? input.dimension_z_cm,
       };
       const { parameterVersion, parameters } = await getCurrentEngineeringParameters(db, organizationId);
-      const metrics = input.pieceKind === "placa"
+      const metrics = input.pieceKind === "calha"
+        ? calculateChannelMetrics({ ...input.channelGeometry, concreteDensityKgM3: parameters.concreteDensityKgM3 })
+        : input.pieceKind === "placa"
         ? calculatePlateMetrics({ ...dimensions, concreteDensityKgM3: parameters.concreteDensityKgM3 })
         : calculatePieceMetrics({ ...dimensions, concreteDensityKgM3: parameters.concreteDensityKgM3 });
       return json({ ok: true, parameterVersion, metrics });

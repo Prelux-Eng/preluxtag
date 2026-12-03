@@ -22,6 +22,7 @@ export const operationsRepository = Object.freeze({
   savePieceType: (input) => operation("save_piece_type", input),
   savePlateType: (input) => operation("save_plate_type", input),
   saveMold: (input) => operation("save_mold", input),
+  saveChannelMold: (input) => operation("save_channel_mold", input),
   saveMoldPosition: (input) => operation("save_position", input),
   resetPositionForm: (input) => operation("reset_position_form", input),
   completeProductionStep: (input) => operation("complete_production_step", input),
