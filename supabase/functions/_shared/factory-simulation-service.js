@@ -279,19 +279,22 @@ export async function simulateProductionOrders({ db, organizationId, input = {},
     throw new FactorySimulationError("Inclua ao menos um item no orçamento antes de simulá-lo.", 422);
   }
   const pieceIds = [...new Set(items.map((item) => item.piece_type_id))];
-  const [piecesResult, moldsResult] = await Promise.all([
+  const [piecesResult, moldsResult, activeChannelMoldsResult] = await Promise.all([
     pieceIds.length ? db.from("piece_types")
-      .select("id, piece_kind, dimension_x_cm, dimension_y_cm, dimension_z_cm, production_minutes_per_unit")
+      .select("id, piece_kind, dimension_x_cm, dimension_y_cm, dimension_z_cm, production_minutes_per_unit, custom_fields")
       .eq("organization_id", organizationId).in("id", pieceIds)
       : Promise.resolve({ data: [], error: null }),
     pieceIds.length ? db.from("piece_type_molds")
       .select("piece_type_id, role, catalog_code")
       .eq("organization_id", organizationId).in("piece_type_id", pieceIds)
       : Promise.resolve({ data: [], error: null }),
+    db.from("molds").select("catalog_code").eq("organization_id", organizationId).eq("mold_type", "CALHA").eq("status", "ativo"),
   ]);
+  const activeChannelCodes = new Set(checked(activeChannelMoldsResult, "Não foi possível ler formas de calha").map((mold) => mold.catalog_code));
   const pieceById = new Map(checked(piecesResult, "Não foi possível ler tipos de peça").map((piece) => [piece.id, piece]));
   const moldsByPiece = new Map();
   for (const mold of checked(moldsResult, "Não foi possível ler os moldes exigidos")) {
+    if (mold.role === "calha" && !activeChannelCodes.has(mold.catalog_code)) continue;
     const codes = moldsByPiece.get(mold.piece_type_id) || [];
     codes.push(mold.catalog_code);
     moldsByPiece.set(mold.piece_type_id, codes);
@@ -304,6 +307,7 @@ export async function simulateProductionOrders({ db, organizationId, input = {},
     list.push({
       ...item,
       pieceKind: piece.piece_kind,
+      channelGeometry: piece.custom_fields?.channelGeometry,
       productionMinutesSnapshot: Number(item.production_minutes_snapshot) > 0
         ? Number(item.production_minutes_snapshot)
         : Number(piece.production_minutes_per_unit),

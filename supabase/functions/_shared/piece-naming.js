@@ -1,8 +1,10 @@
+import { CHANNEL_PROFILES } from "./channel-metrics.js";
 const PIECE_KIND_LABELS = {
   braco: "Braço",
   pilar: "Pilar",
   viga: "Viga",
   placa: "Placa",
+  calha: "Calha",
 };
 
 function formatDimension(value) {
@@ -28,6 +30,8 @@ export function formatPieceName(piece = {}) {
   if (!kindLabel || !x || !y || !z) {
     return fallbackPieceName(piece, kindLabel);
   }
+  const profile = piece.custom_fields?.channelGeometry?.profile;
+  if (kind === "calha") return `Calha ${CHANNEL_PROFILES[profile] || ""} ${x}×${z}`.replace(/ +/g," ");
   return kind === "placa" ? `${kindLabel} ${x}×${y}×${z}` : `${kindLabel} ${x}×${z}`;
 }
 
@@ -39,5 +43,5 @@ export function formatPieceDetails(piece = {}) {
   const z = formatDimension(piece.dimension_z_cm ?? piece.dimensionZcm);
   if (!x || !y || !z) return String(piece.dimensions || "").trim();
   if (kind === "placa") return `Largura ${x} cm · altura ${y} cm · espessura ${z} cm`;
-  return `Seção ${x}×${z} cm · comprimento Y ${y} cm`;
+  return `Seção ${x}×${z} cm · comprimento ${y} cm`;
 }
