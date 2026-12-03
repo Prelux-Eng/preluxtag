@@ -715,13 +715,6 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     if (state.tab === "molds") return openMoldForm();
   }
 
-  function nextOrderPreview() {
-    const highest = (state.data?.orders || []).reduce((max, order) => {
-      const match = String(order.order_number || "").match(/^PED-(\d+)$/i);
-      return match ? Math.max(max, Number(match[1])) : max;
-    }, 0);
-    return `PED-${String(highest + 1).padStart(4, "0")}`;
-  }
 
   function registrationWizardBody() {
     return `<section class="ops-registration-step" data-registration-step="1">
@@ -744,7 +737,6 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         ${inputField("registrationStartDate", "Data de início", today(), "date", { required: true })}
         <div class="ops-form-hint full" id="registrationDeadlineIntro">O prazo será calculado automaticamente depois que as peças e quantidades forem informadas, considerando a capacidade, a concretagem, a cura, o acabamento e a preparação necessária das formas.</div>
         ${textareaField("registrationOrderObservations", "Observações do pedido")}
-        <div class="field"><label>Número do pedido</label><input class="input" id="registrationOrderPreview" value="${escapeHtml(nextOrderPreview())}" readonly /><span class="form-help">O banco gera a sequência definitiva no salvamento.</span></div>
         <div class="ops-form-hint full" id="registrationWorkMatch" aria-live="polite">A nova obra recebe um número de 6 dígitos ao salvar.</div>
       </div>
     </section>
