@@ -22,11 +22,13 @@ Este repositório contém código e scripts de schema; não contém exportação
 
 ## Desenvolvimento local
 
-O projeto não exige dependências npm para os arquivos estáticos. Node.js é usado pelo comando de teste já existente:
+O site estático não exige dependências npm para funcionar. Para os testes, instale as dependências de desenvolvimento com `pnpm install --frozen-lockfile` (inclui PostgreSQL local via PGlite) e execute:
 
 ```bash
 npm test
 ```
+
+O teste de banco também pode ser executado isoladamente com `npm run test:db`. Usa uma estrutura de teste versionada e dados fictícios, sem acessar o Supabase publicado.
 
 Para visualizar o PWA localmente, não abra `dist/index.html` diretamente. Os módulos ES e o service worker precisam de HTTP. Na raiz do repositório, execute:
 
