@@ -7,7 +7,8 @@
  * 4. componentes (botões, cartões, campos, tabelas, selos, modais) ·
  * 5. Pedidos · 6. Produzir · 7. Planejamento · 8. Etiquetas · 9. responsivo ·
  * 10. impressão · 11. peça em 3D · 12. linha de produção · 13. estrutura das
- * telas · 14. tema escuro · 15. fundo 3D da marca. Cores fortes ficam reservadas para status, sempre com texto.
+ * telas · 14. tema escuro · 15. fundo 3D da marca · 16. ícones interativos do
+ * menu. Cores fortes ficam reservadas para status, sempre com texto.
  */
 
 /* 1. Tokens ---------------------------------------------------------------- */
@@ -1700,6 +1701,12 @@ main { min-width: 0; }
   --brand-bg-glow: #0b2440;
   --brand-bg-opacity: .26;
 }
+/* No celular quase não há cartões cobrindo a logo: ela fica mais fraca para não
+ * competir com títulos e textos soltos. */
+@media (max-width: 760px) {
+  :root { --brand-bg-opacity: .06; }
+  :root[data-theme="dark"] { --brand-bg-opacity: .12; }
+}
 /* O canvas fica atrás de tudo; o conteúdo sobe uma camada e continua clicável. */
 .brand-bg {
   position: fixed;
@@ -1716,3 +1723,75 @@ main { min-width: 0; }
 @media print {
   .brand-bg { display: none !important; }
 }
+
+/* 16. Ícones interativos do menu --------------------------------------------- */
+/* Cada ícone faz um gesto ligado à sua área ao passar o mouse ou receber o foco
+ * do teclado, e dá um pequeno salto quando a área é aberta. Com
+ * prefers-reduced-motion tudo fica parado (regra da seção 9). Os atrasos em
+ * sequência usam --ni-delay, que o atalho "animation" não apaga. */
+.nav-icon { transition: transform .12s ease; }
+.nav-icon svg { overflow: visible; }
+.nav-icon svg :is(path, circle, ellipse, rect, g),
+.theme-icon :is(path, circle) { transform-box: fill-box; transform-origin: center; }
+.nav-icon .ni-d1 { --ni-delay: .08s; }
+.nav-icon .ni-d2 { --ni-delay: .16s; }
+.nav button:active .nav-icon { transform: scale(.86); }
+.nav button.active .nav-icon { color: #8cc6f2; animation: ni-pop .45s cubic-bezier(.3, 1.6, .5, 1); }
+
+/* Pedidos: a prancheta pula e as linhas se escrevem. */
+.ni-write, .ni-edge { stroke-dasharray: 1 1.5; stroke-dashoffset: 0; }
+.nav button:is(:hover, :focus-visible) .ni-clip { animation: ni-hop .4s ease-out; }
+.nav button:is(:hover, :focus-visible) .ni-write { animation: ni-write .45s ease-out var(--ni-delay, 0s) both; }
+
+/* Produzir: as janelas acendem e a fábrica solta fumaça. */
+.ni-smoke { opacity: 0; }
+.nav button:is(:hover, :focus-visible) .ni-light { animation: ni-light .35s ease-out var(--ni-delay, 0s) both; }
+.nav button:is(:hover, :focus-visible) .ni-smoke { animation: ni-smoke 1s ease-out var(--ni-delay, 0s) both; }
+
+/* Planejamento: as argolas pulam e os dias entram um a um. */
+.nav button:is(:hover, :focus-visible) .ni-ring { animation: ni-hop .4s ease-out var(--ni-delay, 0s); }
+.nav button:is(:hover, :focus-visible) .ni-day { animation: ni-grow .4s cubic-bezier(.3, 1.5, .5, 1) var(--ni-delay, 0s) both; }
+
+/* Engenharia: a régua balança e as marcas de medida aparecem. */
+.nav button:is(:hover, :focus-visible) .ni-ruler { animation: ni-wiggle .55s ease-in-out; }
+.nav button:is(:hover, :focus-visible) .ni-tick { animation: ni-grow .35s cubic-bezier(.3, 1.5, .5, 1) calc(var(--ni-delay, 0s) + .1s) both; }
+
+/* Projetos: o bloco gira e as arestas se montam. */
+.nav button[data-view="projeto"]:is(:hover, :focus-visible) .nav-icon svg { animation: ni-spin .7s ease-in-out; }
+.nav button:is(:hover, :focus-visible) .ni-edge { animation: ni-write .45s ease-out calc(var(--ni-delay, 0s) + .25s) both; }
+
+/* Obras e peças: as camadas do cadastro sobem em onda. */
+.nav button:is(:hover, :focus-visible) .ni-layer { animation: ni-lift .5s ease-out var(--ni-delay, 0s); }
+
+/* Etiquetas: a etiqueta balança pendurada pelo furo. */
+.nav-icon .ni-tag { transform-box: view-box; transform-origin: 8px 8px; }
+.nav button:is(:hover, :focus-visible) .ni-tag { animation: ni-swing .8s ease-out; }
+
+/* Tema: o ícone novo entra girando; a lua balança e o sol gira os raios. */
+.theme-toggle .theme-icon { animation: ni-theme-in .45s cubic-bezier(.3, 1.5, .5, 1); }
+.theme-toggle:is(:hover, :focus-visible) .theme-icon-moon path { animation: ni-rock .6s ease-in-out; }
+.theme-toggle:is(:hover, :focus-visible) .ni-rays { animation: ni-rays .6s ease-out; }
+
+@keyframes ni-pop { from { transform: scale(.6); } to { transform: scale(1); } }
+@keyframes ni-hop { 0%, 100% { transform: translateY(0); } 45% { transform: translateY(-1.6px); } }
+@keyframes ni-write { from { stroke-dashoffset: 1.1; } to { stroke-dashoffset: 0; } }
+@keyframes ni-light { from { stroke: currentColor; } to { stroke: #ffc857; } }
+@keyframes ni-smoke {
+  0% { opacity: 0; transform: translate(0, 1.5px) scale(.5); }
+  35% { opacity: 1; }
+  100% { opacity: 0; transform: translate(1.2px, -2.6px) scale(1.25); }
+}
+@keyframes ni-grow { from { opacity: 0; transform: scale(.2); } to { opacity: 1; transform: scale(1); } }
+@keyframes ni-wiggle { 0%, 100% { transform: rotate(0); } 30% { transform: rotate(-12deg); } 65% { transform: rotate(6deg); } }
+@keyframes ni-spin { from { transform: perspective(48px) rotateY(0); } to { transform: perspective(48px) rotateY(360deg); } }
+@keyframes ni-lift { 0%, 100% { transform: translateY(0); } 40% { transform: translateY(-2.2px); } 70% { transform: translateY(.4px); } }
+@keyframes ni-swing {
+  0%, 100% { transform: rotate(0); }
+  20% { transform: rotate(-16deg); }
+  45% { transform: rotate(10deg); }
+  68% { transform: rotate(-5deg); }
+  85% { transform: rotate(2deg); }
+}
+@keyframes ni-theme-in { from { opacity: 0; transform: rotate(-90deg) scale(.4); } to { opacity: 1; transform: none; } }
+@keyframes ni-rock { 0%, 100% { transform: rotate(0); } 35% { transform: rotate(-18deg); } 70% { transform: rotate(8deg); } }
+@keyframes ni-rays { from { transform: rotate(0); } to { transform: rotate(90deg); } }
