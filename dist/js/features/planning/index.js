@@ -1171,7 +1171,8 @@ export function initializePlanning({ planningRepository, operationsRepository, n
   function changePeriod(direction) {
     const date = new Date(`${anchorDate()}T00:00:00.000Z`);
     if (state.mode === "week") date.setUTCDate(date.getUTCDate() + direction * 7);
-    else date.setUTCMonth(date.getUTCMonth() + direction);
+    // Dia 1 antes de somar meses: 31/01 + 1 mês não pode virar 03/03.
+    else date.setUTCMonth(date.getUTCMonth() + direction, 1);
     $('planningAnchor').value = isoDate(date);
     refreshPlanning();
   }
