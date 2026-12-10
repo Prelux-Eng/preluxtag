@@ -212,7 +212,7 @@ export function resolveCatalogMolds(pieceKind, x, z, catalog) {
     : null;
 }
 
-/** Cria a peça e seu item sob o pedido existente; a fila associa os moldes à posição livre. */
+/** Cria a peça e seu item; a fila usa a capacidade diária sem recursos físicos. */
 export async function addOrderPieceItem(db, organizationId, input) {
   const orderId = requiredText(input.orderId, "o pedido", 80);
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(orderId)) {
@@ -259,18 +259,6 @@ export async function addOrderPieceItem(db, organizationId, input) {
   const castingMinutes = await castingMinutesForLegacyFields(db, organizationId);
   piece.production_minutes_per_unit = castingMinutes;
 
-  const catalogTypes = pieceKind === "placa" ? [] : pieceKind === "braco" ? ["BRACO"] : ["LEITO", "LATERAL"];
-  const catalogResult = catalogTypes.length
-    ? await registrationRepository.getMoldCatalogByTypes(db, catalogTypes)
-    : { data: [], error: null };
-  if (catalogResult.error) throwDatabaseError(catalogResult.error, "Não foi possível consultar o catálogo de formas.");
-  const molds = resolveCatalogMolds(pieceKind, dimensions.x, dimensions.z, catalogResult.data || []);
-  if (!molds) {
-    invalid(pieceKind === "braco"
-      ? "Não existe forma fixa de braço com as medidas X × Z informadas no catálogo."
-      : "Não existe a combinação cadastrada de LEITO X e LATERAL Z para essas medidas.", 422);
-  }
-
   piece.code = await nextRegistrationCode(db, "piece");
 
   // Orçamentos podem ser simulados no Planejamento, mas não gravam alocações.
@@ -295,7 +283,7 @@ export async function addOrderPieceItem(db, organizationId, input) {
       weightKg: metrics.weightKg,
       observations: String(input.pieceObservations || "").trim(),
       productionMinutesPerUnit: castingMinutes,
-      moldCatalogs: Object.fromEntries(molds.map((mold) => [mold.role, mold.catalogCode])),
+      moldCatalogs: {},
     },
     // A gravação do item não envia horários antigos. O motor da Etapa 5
     // refaz a fila a partir dos dados persistidos depois que a RPC retorna.
@@ -326,7 +314,7 @@ export async function addOrderPieceItem(db, organizationId, input) {
   const warning = planningError
     ? "O item foi salvo, mas o prazo não pôde ser calculado. Atualize o Planejamento."
     : waitingForPosition
-      ? `${requestedUnitCount - plannedUnitCount} unidade(s) aguardam posição ou capacidade; o prazo será calculado quando todas puderem ser programadas.`
+      ? `${requestedUnitCount - plannedUnitCount} unidade(s) aguardam capacidade; o prazo será calculado quando todas puderem ser programadas.`
       : isBudget
         ? "Orçamento salvo sem reserva; o prazo é uma estimativa e poderá mudar quando a fila for aprovada."
         : null;
@@ -344,7 +332,8 @@ export async function addOrderPieceItem(db, organizationId, input) {
       requestedUnitCount,
       estimatedDueDate,
       totalProductionMinutes: Number(targetPlan?.totalProductionMinutes || 0),
-      positionCodes: [...new Set((targetPlan?.units || []).map((unit) => unit.positionCode))],
+      waitingForCapacity: waitingForPosition,
+      positionCodes: [],
       reservedUnitCount: result?.scheduledUnitCount || 0,
       warning,
     },

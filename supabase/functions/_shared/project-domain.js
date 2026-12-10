@@ -7,7 +7,7 @@
  */
 import { addDays, normalizeDate, PlannerError } from "./planner.js";
 import { calculatePieceMetrics } from "./piece-metrics.js";
-import { calculateChannelMetrics } from "./channel-metrics.js";
+import { calculateChannelMetrics, normalizeChannelGeometry } from "./channel-metrics.js";
 import { validateEngineeringParameters } from "./engineering-domain.js";
 
 const DEFAULT_ENGINEERING_PARAMETERS = Object.freeze({
@@ -26,7 +26,6 @@ export const FACTORY_RULES = Object.freeze({
   castingWorkingDays: 1,
   curingCalendarDays: 2,
   finishingWorkingDays: 1,
-  maxCastingsPerWorkday: 4,
   maximumCalendarDays: 90,
   planningHorizonDays: 730,
   maximumUnits: 5000,
@@ -61,60 +60,15 @@ function engineeringParametersFor(order) {
 
 function configurationFor(item) {
   const kind = String(item.pieceKind ?? item.piece_kind ?? "").trim();
-  const rawCodes = item.requiredMoldCodes ?? item.required_mold_codes ?? [];
-  if (!Array.isArray(rawCodes)) throw new PlannerError("Os moldes do item precisam ser uma lista.");
-  const codes = rawCodes
-    .map((code) => String(code).trim().toUpperCase()).sort();
-  if (!PIECE_KINDS.has(kind)) throw new PlannerError("O tipo da peça deve ser braço, pilar, viga ou placa.");
-  if (kind === "placa") {
-    if (codes.length) throw new PlannerError("Placa não pode exigir molde.");
-    return { kind: "placa", codes: [], key: "placa" };
-  }
-  if (kind === "calha") {
-    if (codes.length > 1 || codes.some((code) => !code.startsWith("CALHA_"))) throw new PlannerError("Calha exige uma forma própria compatível.");
-    return { kind: "calha", codes, key: codes.length ? `calha:${codes[0]}` : null, waitingForMold: !codes.length };
-  }
-  if (kind === "braco") {
-    if (codes.length !== 1 || !codes[0].startsWith("BRACO_")) {
-      throw new PlannerError("Braço precisa de um molde BRAÇO do catálogo.");
-    }
-    return { kind: "braco", codes, key: `braco:${codes[0]}` };
-  }
-  if (codes.length !== 2 || !codes.some((code) => code.startsWith("LEITO_")) ||
-      !codes.some((code) => code.startsWith("LATERAL_"))) {
-    throw new PlannerError("Pilar e viga precisam de um LEITO e uma LATERAL.");
-  }
-  return { kind: "pilar_viga", codes, key: `pilar_viga:${codes.join("|")}` };
-}
-
-function configurationFromCatalogCodes(rawCodes) {
-  if (!Array.isArray(rawCodes)) return null;
-  const codes = rawCodes.map((code) => String(code).toUpperCase()).sort();
-  if (codes.length === 1 && codes[0].startsWith("CALHA_")) return `calha:${codes[0]}`;
-  if (codes.length === 1 && codes[0].startsWith("BRACO_")) return `braco:${codes[0]}`;
-  if (codes.length === 2 && codes.some((code) => code.startsWith("LEITO_")) &&
-      codes.some((code) => code.startsWith("LATERAL_"))) return `pilar_viga:${codes.join("|")}`;
-  return null;
-}
-
-function positionConfiguration(position) {
-  const kind = position.configurationKind ?? position.configuration_kind ?? null;
-  if (kind === "placa") return "placa";
-  // A última concretagem concluída prevalece sobre um cadastro legado da
-  // posição. Depois de desmontar, os campos legados não valem mais.
-  const installed = configurationFromCatalogCodes(position.installedMoldCatalogCodes ?? position.installed_mold_catalog_codes);
-  if (installed) return installed;
-  if (position.formResetAt ?? position.form_reset_at) return null;
-  if (kind === "braco") {
-    const code = position.bracoCatalogCode ?? position.braco_catalog_code;
-    return code ? `braco:${String(code).toUpperCase()}` : null;
-  }
-  if (kind === "pilar_viga") {
-    const bed = position.leitoCatalogCode ?? position.leito_catalog_code;
-    const side = position.lateralCatalogCode ?? position.lateral_catalog_code;
-    return bed && side ? `pilar_viga:${[bed, side].map((code) => String(code).toUpperCase()).sort().join("|")}` : null;
-  }
-  return null;
+  if (!PIECE_KINDS.has(kind)) throw new PlannerError("Tipo de peça inválido.");
+  const x = item.dimensionXcm ?? item.dimension_x_cm ?? null;
+  const y = item.dimensionYcm ?? item.dimension_y_cm ?? null;
+  const z = item.dimensionZcm ?? item.dimension_z_cm ?? null;
+  // Preparação por tipo/seção dentro do pedido; comprimentos diferentes de
+  // pilares e vigas reutilizam a mesma preparação. Calhas usam toda a geometria.
+  const geometry = kind === "calha" ? normalizeChannelGeometry(item.channelGeometry) : kind === "placa" ? [x, y, z].map(Number) : [x, z].map(Number);
+  const key = x == null && kind !== "calha" ? item.pieceTypeId ?? item.piece_type_id ?? item.id : JSON.stringify(geometry, kind === "calha" ? Object.keys(geometry || {}).sort() : undefined);
+  return { kind, key: kind + ":" + key, codes: [] };
 }
 
 function normalizedCalendar(days) {
@@ -242,160 +196,38 @@ function normalizedOrders(orders) {
   );
 }
 
-function normalizedPositions(positions, reservations, asOfDate) {
-  const states = new Map();
-  for (const position of positions || []) {
-    const code = String(position.code ?? "").trim();
-    if (!/^P0[1-4]$/.test(code) || states.has(code)) throw new PlannerError("As posições P01–P04 devem ser únicas.");
-    const currentReservation = reservations.some((reservation) =>
-      (reservation.positionCode ?? reservation.position_code) === code &&
-      ["planned", "in_progress", "done"].includes(reservation.status) &&
-      (reservation.startDate ?? reservation.start_date) <= asOfDate &&
-      (reservation.endDate ?? reservation.end_date) >= asOfDate
-    );
-    states.set(code, {
-      code,
-      // Preparação e concretagem são ocupações temporárias: a reserva fixa
-      // informa quando a posição volta. Manutenção ou ocupação sem data de
-      // liberação conhecida continuam bloqueadas.
-      available: position.status === "disponivel" ||
-        (["em_preparacao", "em_producao"].includes(position.status) && currentReservation),
-      plateOnly: (position.configurationKind ?? position.configuration_kind) === "placa",
-      initialConfig: positionConfiguration(position),
-      formResetAt: position.formResetAt ?? position.form_reset_at ?? null,
-      formResetLocalDate: position.formResetLocalDate ?? position.form_reset_local_date ?? null,
-      events: [],
-      busy: new Set(),
-      preparationDays: 0,
-      castingDays: 0,
-    });
-  }
-  for (const reservation of reservations || []) {
-    const state = states.get(String(reservation.positionCode ?? reservation.position_code ?? ""));
-    if (!state) throw new PlannerError("Uma reserva existente aponta para posição desconhecida.");
-    const start = normalizeDate(reservation.startDate ?? reservation.start_date, "início da reserva");
-    const end = normalizeDate(reservation.endDate ?? reservation.end_date ?? start, "fim da reserva");
-    if (end < start) throw new PlannerError("O fim da reserva não pode anteceder seu início.");
-    for (let date = start; date <= end; date = addDays(date, 1)) state.busy.add(date);
-    const installed = configurationFromCatalogCodes(reservation.moldCatalogCodes ?? reservation.mold_catalog_codes);
-    const eventAt = reservation.occupiedUntilAt ?? reservation.occupied_until_at ?? null;
-    const afterReset = !state.formResetAt || (eventAt
-      ? Date.parse(eventAt) > Date.parse(state.formResetAt)
-      : end > state.formResetLocalDate);
-    if (installed && afterReset) state.events.push({ date: end, key: installed });
-  }
-  for (const state of states.values()) state.events.sort((a, b) => a.date.localeCompare(b.date));
-  return [...states.values()].sort((a, b) => a.code.localeCompare(b.code));
-}
-
-function configurationAt(position, date) {
-  let key = position.initialConfig;
-  for (const event of position.events) {
-    if (event.date > date) break;
-    key = event.key;
-  }
-  return key;
-}
-
-function candidateFor(
-  position,
-  item,
-  startDate,
-  calendar,
-  engineeringParameters,
-  castingsByDate,
-  productionMinutesByDate,
-) {
-  if (item.config.waitingForMold || !position.available || position.plateOnly !== (item.config.kind === "placa")) return null;
-  if (item.config.kind === "calha" && item.config.ownerCode && item.config.ownerCode !== position.code) return null;
-  const firstIndex = calendar.working.findIndex((date) => date >= startDate);
-  if (firstIndex < 0) return null;
+function candidateFor(item, startDate, calendar, parameters, productionMinutesByDate, preparation) {
+  const workdays = calendar.working.filter((date) => date >= startDate);
+  const preparationDates = preparation ? [] : workdays.slice(0, parameters.preparationWorkdays);
+  if (!preparation && preparationDates.length !== parameters.preparationWorkdays) return null;
+  const readyDate = preparation?.castDate ?? workdays[parameters.preparationWorkdays];
+  if (!readyDate) return null;
   const horizonEnd = addDays(startDate, FACTORY_RULES.planningHorizonDays - 1);
-  for (let index = firstIndex; index < calendar.working.length; index += 1) {
-    const castDate = calendar.working[index];
-    if (castDate > horizonEnd) break;
-    if (position.busy.has(castDate)) continue;
-    if ((castingsByDate.get(castDate) || 0) >= engineeringParameters.maxCastingsPerWorkday) continue;
-    const dailyCapacity = calendar.capacityByDate.get(castDate) || 0;
-    const scheduledMinutes = productionMinutesByDate.get(castDate) || 0;
-    if (scheduledMinutes + item.productionMinutesSnapshot > dailyCapacity) continue;
-    if (configurationAt(position, castDate) === item.config.key) {
-      return { position, castDate, preparationDates: [] };
-    }
-    if (item.config.kind === "placa" || index - engineeringParameters.preparationWorkdays < firstIndex) continue;
-    const preparationDates = calendar.working.slice(index - engineeringParameters.preparationWorkdays, index);
-    if (preparationDates.length !== engineeringParameters.preparationWorkdays ||
-        preparationDates.some((date) => position.busy.has(date))) continue;
-    return { position, castDate, preparationDates };
-  }
-  return null;
+  const castDate = workdays.find((date) => date >= readyDate && date <= horizonEnd &&
+    (productionMinutesByDate.get(date) || 0) + item.productionMinutesSnapshot <= calendar.capacityByDate.get(date));
+  return castDate ? { castDate, preparationDates } : null;
 }
 
 function workingDatesAfter(date, count, calendar) {
   return calendar.working.filter((day) => day > date).slice(0, count);
 }
 
-function bestCandidate(
-  positions,
-  item,
-  startDate,
-  calendar,
-  engineeringParameters,
-  castingsByDate,
-  productionMinutesByDate,
-) {
-  const candidates = positions.map((position) => candidateFor(
-    position,
-    item,
-    startDate,
-    calendar,
-    engineeringParameters,
-    castingsByDate,
-    productionMinutesByDate,
-  )).filter(Boolean);
-  candidates.sort((a, b) =>
-    a.castDate.localeCompare(b.castDate) ||
-    a.preparationDates.length - b.preparationDates.length ||
-    a.position.code.localeCompare(b.position.code)
-  );
-  return candidates[0] ?? null;
-}
-
 function reserve(candidate, item, castingsByDate, productionMinutesByDate) {
-  const { position, castDate, preparationDates } = candidate;
-  for (const date of preparationDates) position.busy.add(date);
-  position.busy.add(castDate);
-  position.preparationDays += preparationDates.length;
-  position.castingDays += 1;
+  const { castDate } = candidate;
   castingsByDate.set(castDate, (castingsByDate.get(castDate) || 0) + 1);
-  productionMinutesByDate.set(
-    castDate,
-    (productionMinutesByDate.get(castDate) || 0) + item.productionMinutesSnapshot,
-  );
-  if (preparationDates.length) {
-    position.events.push({ date: preparationDates.at(-1), key: item.config.key });
-    position.events.sort((a, b) => a.date.localeCompare(b.date));
-  }
+  productionMinutesByDate.set(castDate, (productionMinutesByDate.get(castDate) || 0) + item.productionMinutesSnapshot);
 }
 
 /**
  * Retorna previsão para todos os pedidos sem efeitos colaterais. Orçamentos
  * entram depois dos aprovados apenas neste cenário e nunca viram reserva.
  */
-export function simulateProject({ calendarDays, positions, orders, existingReservations = [], earliestSchedulingDate = null }) {
+export function simulateProject({ calendarDays, orders, existingReservations = [], earliestSchedulingDate = null }) {
   const calendar = normalizedCalendar(calendarDays);
   const queue = normalizedOrders(orders);
   const schedulingFloor = earliestSchedulingDate
     ? normalizeDate(earliestSchedulingDate, "primeira data de programação")
     : null;
-  const positionStates = normalizedPositions(positions, existingReservations, schedulingFloor ?? calendar.firstDate);
-  // Uma forma própria não pode ser duplicada em posições simultâneas.
-  // Conserva a posição escolhida para a forma durante este horizonte da fila.
-  const channelOwners = new Map(positionStates.filter((position) => position.initialConfig?.startsWith("calha:"))
-    .map((position) => [position.initialConfig, position.code]));
-  if (queue.length && (!positionStates.length || !positionStates.some((position) => position.available))) {
-    throw new PlannerError("Não há posição de produção disponível.");
-  }
   const results = [];
   const castingsByDate = new Map();
   const productionMinutesByDate = new Map();
@@ -427,6 +259,7 @@ export function simulateProject({ calendarDays, positions, orders, existingReser
     if (!calendar.byDate.has(schedulingStartDate)) {
       throw new PlannerError(`O calendário não contém a data inicial do pedido ${order.id}.`, 409);
     }
+    const preparations = new Map();
     const units = [];
     const conflicts = [];
     let totalRequested = 0;
@@ -436,28 +269,20 @@ export function simulateProject({ calendarDays, positions, orders, existingReser
     for (const item of order.items) {
       totalRequested += item.quantity;
       for (let sequence = 1; sequence <= item.quantity; sequence += 1) {
-        if (item.config.kind === "calha") item.config.ownerCode = channelOwners.get(item.config.key);
-        const candidate = bestCandidate(
-          positionStates,
-          item,
-          schedulingStartDate,
-          calendar,
-          order.engineeringParameters,
-          castingsByDate,
-          productionMinutesByDate,
-        );
+        const candidate = candidateFor(item, schedulingStartDate, calendar, order.engineeringParameters,
+          productionMinutesByDate, preparations.get(item.config.key));
         if (!candidate) {
           const canFitAnyWorkingDay = calendar.working.some((date) =>
             date >= schedulingStartDate &&
             (calendar.capacityByDate.get(date) || 0) >= item.productionMinutesSnapshot
           );
           conflicts.push({
-            type: item.config.waitingForMold ? "mold" : canFitAnyWorkingDay ? "position" : "capacity",
+            type: "capacity",
             itemId: item.id,
             unitSequence: sequence,
             productionMinutesSnapshot: item.productionMinutesSnapshot,
-            message: item.config.waitingForMold ? "Calha aguardando forma própria com o mesmo perfil e medidas." : canFitAnyWorkingDay
-              ? "Nenhuma posição compatível com capacidade diária disponível cabe no horizonte de simulação."
+            message: canFitAnyWorkingDay
+              ? "Não há capacidade após a preparação dentro do horizonte de simulação."
               : `A carga de concretagem de ${item.productionMinutesSnapshot} minutos excede a capacidade diária disponível no calendário.`,
           });
           continue;
@@ -474,7 +299,7 @@ export function simulateProject({ calendarDays, positions, orders, existingReser
           continue;
         }
         reserve(candidate, item, castingsByDate, productionMinutesByDate);
-        if (item.config.kind === "calha") channelOwners.set(item.config.key, candidate.position.code);
+        if (!preparations.has(item.config.key)) preparations.set(item.config.key, candidate);
         totalVolumeM3 += item.metrics?.volumeM3 ?? 0;
         totalWeightKg += item.metrics?.weightKg ?? 0;
         totalProductionMinutes += item.productionMinutesSnapshot;
@@ -482,15 +307,13 @@ export function simulateProject({ calendarDays, positions, orders, existingReser
           itemId: item.id,
           pieceTypeId: item.pieceTypeId,
           unitSequence: sequence,
-          positionCode: candidate.position.code,
+          positionCode: null,
           preparationRequired: candidate.preparationDates.length > 0,
-          preparationReason: item.config.kind === "placa"
-            ? "A placa usa a bancada plana e não exige preparação de forma."
-            : candidate.preparationDates.length
-              ? "A posição não tinha a configuração de forma solicitada instalada."
-              : "A configuração de forma solicitada já estava instalada na posição.",
-          positionSelectionReason: "Posição compatível com a primeira data disponível; em empate, foi escolhida a posição de menor código.",
-          moldCatalogCodes: item.config.codes,
+          preparationReason: candidate.preparationDates.length
+            ? "Primeira unidade deste tipo e seção no pedido: preparação compartilhada."
+            : "Preparação deste tipo e seção já prevista no pedido.",
+          preparationGroupKey: item.config.key,
+          moldCatalogCodes: [],
           preparationStartDate: candidate.preparationDates[0] ?? null,
           preparationEndDate: candidate.preparationDates.at(-1) ?? null,
           preparationDates: candidate.preparationDates,
@@ -549,13 +372,6 @@ export function simulateProject({ calendarDays, positions, orders, existingReser
       units,
     });
   }
-  const usage = positionStates.map((position) => ({
-    positionCode: position.code,
-    preparationDays: position.preparationDays,
-    castingDays: position.castingDays,
-    occupiedDays: position.preparationDays + position.castingDays,
-  }));
-  const busiest = [...usage].sort((a, b) => b.occupiedDays - a.occupiedDays || a.positionCode.localeCompare(b.positionCode))[0];
   const dailyCapacityUsage = [...productionMinutesByDate]
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([date, minutesUsed]) => {
@@ -582,8 +398,8 @@ export function simulateProject({ calendarDays, positions, orders, existingReser
     orderCount: results.length,
     totalUnits: results.reduce((sum, order) => sum + order.totalPlannedQuantity, 0),
     dailyCapacityUsage,
-    bottleneck: busiest?.occupiedDays ? { type: "position", ...busiest } : null,
-    positionUsage: usage,
+    bottleneck: null,
+    positionUsage: [],
     orders: results,
   };
 }

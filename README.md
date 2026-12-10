@@ -1,5 +1,7 @@
 # PRELUX — Pedidos, Planejamento e Etiquetas
 
+> Nesta branch, o planejamento usa peças e capacidade diária em minutos, sem formas ou posições. Veja [as regras e a análise de Engenharia/Projeto](docs/PLANEJAMENTO_POR_PECAS.md). A reestruturação ainda não foi publicada.
+
 Aplicação PWA da PRELUX para conduzir pedidos, planejamento e etiquetas de produção. A primeira etapa funciona sem login. O front-end é servido como site estático; os dados e as operações de produção usam Supabase (PostgreSQL e Edge Functions).
 
 Site publicado: [PRELUX Etiquetas](https://prelux-emissor-etiquetas.glaubertmiranda15.chatgpt.site/).
@@ -14,17 +16,19 @@ Site publicado: [PRELUX Etiquetas](https://prelux-emissor-etiquetas.glaubertmira
 - `package.json` — comandos Node.js do projeto.
 - `docs/ARCHITECTURE.md` — mapa da arquitetura, responsabilidades e fluxo dos dados.
 
-O código do navegador começa em `dist/js/main.js`. A navegação tem duas áreas: **PEDIDOS** e **PLANEJAMENTO**. PEDIDOS contém **Pedido → Engenharia → Projeto → Produzir → Etiquetas** e o subtópico **Cadastro** (obras, peças, formas e posições). Ao concluir todas as unidades do pedido, o banco gera uma etiqueta para cada peça. As etiquetas de produção têm versões de conteúdo e registro das solicitações de PNG, ZIP e impressão; o responsável é autodeclarado porque o sistema continua sem login. O editor de etiquetas avulsas continua disponível dentro de Pedidos, com histórico local. Para entender o caminho entre navegador, Edge Functions e banco, consulte [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+O código do navegador começa em `dist/js/main.js`. A navegação tem duas áreas: **PEDIDOS** e **PLANEJAMENTO**. PEDIDOS contém **Pedido → Engenharia → Projeto → Produzir → Etiquetas** e o subtópico **Cadastro** (obras e peças). Ao concluir todas as unidades do pedido, o banco gera uma etiqueta para cada peça. As etiquetas de produção têm versões de conteúdo e registro das solicitações de PNG, ZIP e impressão; o responsável é autodeclarado porque o sistema continua sem login. O editor de etiquetas avulsas continua disponível dentro de Pedidos, com histórico local. Para entender o caminho entre navegador, Edge Functions e banco, consulte [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 Este repositório contém código e scripts de schema; não contém exportação de registros de produção. Os arquivos de ambiente reais, chaves e credenciais não devem ser versionados.
 
 ## Desenvolvimento local
 
-O projeto não exige dependências npm para os arquivos estáticos. Node.js é usado pelo comando de teste já existente:
+O site estático não exige dependências npm para funcionar. Para os testes, instale as dependências de desenvolvimento com `pnpm install --frozen-lockfile` (inclui PostgreSQL local via PGlite) e execute:
 
 ```bash
 npm test
 ```
+
+O teste de banco também pode ser executado isoladamente com `npm run test:db`. Usa uma estrutura de teste versionada e dados fictícios, sem acessar o Supabase publicado.
 
 Para visualizar o PWA localmente, não abra `dist/index.html` diretamente. Os módulos ES e o service worker precisam de HTTP. Na raiz do repositório, execute:
 
@@ -47,8 +51,8 @@ A simulação sem gravação e a confirmação idempotente estão em [`docs/ETAP
 O fechamento da Etapa 5, incluindo o versionamento das etiquetas e o registro de reimpressões, está em [`docs/ETAPA5_ETIQUETAS.md`](docs/ETAPA5_ETIQUETAS.md).
 
 - Em uma instalação nova, aplique os scripts `database/001` a `database/014` na ordem descrita.
-- O projeto Supabase em uso contém a estrutura até a migration 029. As posições são espaços físicos que recebem os moldes exigidos por cada pedido.
-- Pedidos com obra herdam cliente e início; sem obra, os dados são informados no pedido. BRAÇO usa X × Z; Pilar e Viga usam LEITO para X e LATERAL para Z, com Y como comprimento.
+- O projeto Supabase em uso contém a estrutura até a migration 029. Essas referências ao ambiente ativo antecedem a reestruturação desta branch; os cadastros físicos históricos são preservados.
+- Pedidos com obra herdam cliente e início; sem obra, os dados são informados no pedido. Braço, pilar e viga usam base X, comprimento Y e altura Z, sem exigir formas do catálogo.
 - Volume e peso seguem calculados pela lógica existente no site.
 - As migrations `database/009_fabio2_foundation.sql` a `database/014_order_approval_timestamp.sql` fazem parte do schema ativo do Supabase.
 

@@ -215,3 +215,13 @@ reduzir a capacidade de um dia abaixo de minutos já programados. Ela foi
 aplicada ao Supabase ativo; as funções `simulate-production` v10,
 `confirm-production-plan` v8 e `plan-order` v5 foram publicadas com validação
 JWT habilitada.
+
+## Planejamento por peças — branch de 10/12/2026
+
+A migration `supabase/migrations/20261210122725_piece_capacity_planning.sql` está espelhada em `database/020_piece_capacity_planning.sql` e ainda não foi aplicada ao ambiente ativo. Aplicar depois das migrations de numeração aleatória e calhas de 03/12. Substitui as regras anteriores de posição/forma por capacidade em minutos e preparação compartilhada por tipo/seção no pedido; acrescenta `production_orders.preparation_group_key` e `production_capacity_events`. Novos pedidos recebem dez dígitos aleatórios; históricos não são renumerados. Publicar junto com as funções e o front-end da mesma branch. Detalhes em [Planejamento por peças](../docs/PLANEJAMENTO_POR_PECAS.md).
+
+Em seguida, `20261210130309_auto_start_casting.sql` / `021_auto_start_casting.sql` inicia a concretagem automaticamente ao liberar a preparação, registrando o começo real sem preencher o fim. O banco aceita etapas em andamento com início real e sem término. O ambiente publicado permanece inalterado.
+
+A revisão conjunta acrescenta `20261210131436_harden_casting_and_production_history.sql` / `022_harden_casting_and_production_history.sql`: exige preparação concluída, padroniza a ordem dos bloqueios e preserva a auditoria anterior à transferência. Aplicar depois da 021. Consulte [Revisão com Claude](../docs/REVISAO_COM_CLAUDE.md) e execute `npm run test:db` após instalar as dependências de desenvolvimento.
+
+A migration `supabase/migrations/20261210160000_review_fixes_locks_and_revision.sql`, espelhada em `database/022_review_fixes_locks_and_revision.sql`, vem em seguida, na ordem dos timestamps do Supabase. Ela alinha o horário de início validado das etapas à versão de Engenharia, deixa de incrementar a revisão do Planejamento em upserts sem mudança real (calendário reconstruído) e faz a retirada de unidade e a exclusão de pedido pegarem as travas na mesma ordem da confirmação do plano, evitando deadlock. Os dois arquivos locais de prefixo 022 são distintos; aplicar ambos nessa ordem. Ainda não aplicada ao ambiente ativo.

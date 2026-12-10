@@ -34,12 +34,3 @@ export function resolveRequestedDueDate({ startDate, manualDate = "", manuallyEd
   if (due < start) throw new RegistrationRuleError("A data prevista não pode ser anterior ao início.");
   return due;
 }
-
-/** Mostra uma prévia sequencial; a RPC gera o valor definitivo sob bloqueio transacional. */
-export function previewNextOrderNumber(orderNumbers = []) {
-  const maxExisting = (Array.isArray(orderNumbers) ? orderNumbers : []).reduce((currentMax, value) => {
-    const match = String(value ?? "").trim().match(/^PED-(\d+)$/i);
-    return match ? Math.max(currentMax, Number(match[1])) : currentMax;
-  }, 0);
-  return `PED-${String(maxExisting + 1).padStart(4, "0")}`;
-}

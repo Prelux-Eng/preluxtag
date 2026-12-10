@@ -4,7 +4,7 @@
  */
 import { getServerConfig } from "../_shared/env.js";
 import { ensurePost, handleError, json, readJson } from "../_shared/http.js";
-import { buildPlanningQueue, OrderPlanningError } from "../_shared/order-planning.js";
+import { simulateProductionOrders, FactorySimulationError } from "../_shared/factory-simulation-service.js";
 import { createAdminClient } from "../_shared/supabaseClient.js";
 
 async function handler(request: Request) {
@@ -14,7 +14,7 @@ async function handler(request: Request) {
 
     const config = getServerConfig();
     const input = await readJson(request);
-    const queuePlan = await buildPlanningQueue({
+    const scenario = await simulateProductionOrders({
       db: createAdminClient(config),
       organizationId: config.organizationId,
       input: {
@@ -24,15 +24,16 @@ async function handler(request: Request) {
       },
     });
 
-    const queueWarnings = queuePlan.plans.flatMap(({ orderId, plan }) =>
-      plan.feasible || orderId === input.orderId
+    const queueWarnings = scenario.orders.flatMap((plan) =>
+      plan.feasible || plan.orderId === input.orderId
         ? []
-        : [{ orderId, orderNumber: plan.order?.orderNumber || null, conflicts: plan.conflicts }]
+        : [{ orderId: plan.orderId, orderNumber: plan.orderNumber, conflicts: plan.conflicts }]
     ).slice(0, 20);
-    return json({ ok: true, plan: queuePlan.targetPlan, queue: queuePlan.queue, queueWarnings });
+    const plan = scenario.orders.find((order) => order.orderId === input.orderId);
+    return json({ ok: true, plan: plan ? { ...plan, dueDate: plan.requestedDueDate } : null, queue: scenario.orders, queueWarnings });
   } catch (error) {
-    if (error instanceof OrderPlanningError && error.status < 500) {
-      return json({ error: error.message, details: error.details }, error.status);
+    if (error instanceof FactorySimulationError && error.status < 500) {
+      return json({ error: error.message }, error.status);
     }
     return handleError(error);
   }

@@ -3,7 +3,7 @@
  * Renderiza as visões do calendário e coordena o planejador de pedidos.
  * Acesso remoto passa pelo repositório; navegação, pelo módulo central.
  */
-import { calendarUnitsFromScenario, occupiedPositionCodes, positionConflictCount, visibleCalendarUnits } from "./scenario-calendar.js";
+import { calendarUnitsFromScenario, calendarProductionEvents, visibleCalendarUnits } from "./scenario-calendar.js";
 import { buildPlanningPrintReport, renderPlanningPrintReport } from "./print-report.js?v=2";
 
 async function waitForPrintImage(image) {
@@ -48,8 +48,6 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     scenarioInputKey: "",
     confirmingScenario: false,
     simulationVersion: 0,
-    positions: [],
-    capacityByPositions: [],
     unitPlanningAvailable: false,
     startedOrderIds: [],
     settings: { default_capacity_minutes: 480, rules: [] },
@@ -206,12 +204,6 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     return state.schedules.filter((schedule) => schedule.work_date === date);
   }
 
-  const DEFAULT_POSITION_CODES = ["P01", "P02", "P03", "P04"];
-
-  function activePositionCount() {
-    return state.positions.filter((position) => position.status === "disponivel").length;
-  }
-
   function productionUnitsForDate(date) {
     return displayUnits().filter((unit) => unit.planned_cast_date === date);
   }
@@ -226,19 +218,12 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     return false;
   }
 
-  function positionStats(date) {
-    const day = getDay(date) || { is_working: false };
-    const positionCount = activePositionCount();
-    const plannedUnits = productionUnitsForDate(date).length;
-    const occupied = occupiedPositionCodes(displayUnits(), date).size;
-    const available = day.is_working ? positionCount : 0;
-    return {
-      positionCount,
-      plannedUnits,
-      occupied,
-      available,
-      overCapacity: occupied > available || positionConflictCount(displayUnits(), date) > 0,
-    };
+  function capacityStats(date) {
+    const day = getDay(date) || { is_working: false, capacity_minutes: 0 };
+    const usage = dailyCapacityUsageFor(date);
+    const occupied = Number(usage?.minutesUsed ?? productionUnitsForDate(date).reduce((sum, unit) => sum + Number(unit.production_minutes_snapshot || 0), 0));
+    const available = day.is_working ? Number(day.capacity_minutes || 0) : 0;
+    return { capacityMinutes: available, available, occupied, plannedUnits: productionUnitsForDate(date).length, overCapacity: occupied > available };
   }
 
   function unitOrder(unit) {
@@ -290,43 +275,17 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     if (useLegacyScheduleView()) {
       return schedulesForDate(date).map((schedule) => ({ kind: "casting", value: schedule, quantity: Number(schedule.planned_quantity) || 0 }));
     }
-    const units = displayUnits();
-    const result = [];
-    const groups = new Map();
-    const addGroup = (kind, unit, keyPart = "") => {
-      const orderId = unitOrder(unit);
-      const key = `${kind}|${orderId}|${unitPieceLabel(unit)}|${keyPart}`;
-      const group = groups.get(key) || { kind, value: unit, quantity: 0 };
-      group.quantity += 1;
-      groups.set(key, group);
-    };
-    for (const unit of units) {
-      if (unit.preparation_start_date && date >= unit.preparation_start_date && date <= unit.preparation_end_date) {
-        addGroup("preparation", unit, unit.position_code || "unallocated");
-      }
-      if (unit.planned_cast_date === date) addGroup("casting", unit, unit.position_code || "unallocated");
-      if (unit.planned_cure_start_date && unit.planned_cure_end_date && date >= unit.planned_cure_start_date && date <= unit.planned_cure_end_date) {
-        addGroup("curing", unit);
-      }
-      if (unit.planned_finish_date === date) addGroup("finish", unit);
-    }
-    result.push(...groups.values());
-    return result;
+    return calendarProductionEvents(displayUnits(), date, Boolean(getDay(date)?.is_working));
   }
 
   function phaseEventLabel(event) {
     const value = event.value;
     const order = orderById(unitOrder(value));
-    const reference = order?.order_number || "Pedido";
+    const company = order?.client_name || value.client_name || "Cliente não informado";
+    const reference = order?.order_number || value.order_number || "Pedido";
     const piece = [value.piece_name || "Peça", value.piece_dimensions].filter(Boolean).join(" · ");
-    if (event.kind === "preparation") {
-      return `Preparação · ${value.position_code || "sem posição"} · ${reference} · ${piece}`;
-    }
-    if (event.kind === "casting") {
-      const position = value.position_code || "sem posição";
-      return `${position} · ${reference} · ${piece}${event.quantity > 1 ? ` ×${event.quantity}` : ""}`;
-    }
-    return `${event.kind === "curing" ? "Cura" : "Acabamento"} · ${reference} · ${piece}${event.quantity > 1 ? ` ×${event.quantity}` : ""}`;
+    const phase = { preparation: "Preparação", casting: "Concretagem", curing: "Cura", finish: "Acabamento" }[event.kind] || "Produção";
+    return company + " · " + phase + " · Pedido " + reference + " · " + piece + (event.quantity > 1 ? " ×" + event.quantity : "");
   }
 
   function showStatus(id, message, isError = false) {
@@ -340,8 +299,8 @@ export function initializePlanning({ planningRepository, operationsRepository, n
   // Apresentação: monta o conteúdo diário e as três visões do calendário.
   function renderDay(date, options = {}) {
     const day = getDay(date) || { is_working: false, capacity_minutes: 0 };
-    const stats = positionStats(date);
-    const occupancy = stats.positionCount ? Math.round(stats.occupied / stats.positionCount * 100) : 0;
+    const stats = capacityStats(date);
+    const occupancy = stats.capacityMinutes ? Math.round(stats.occupied / stats.capacityMinutes * 100) : 0;
     const width = Math.min(100, occupancy);
     const occupancyClass = stats.overCapacity ? "over" : occupancy >= 75 ? "high" : "";
     const activities = exceptionsForDate(date);
@@ -364,7 +323,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     const eventLimit = options.week ? 8 : 3;
     const eventRows = events.slice(0, eventLimit).map((event) => {
       if (event.kind === "order") {
-        return `<span class="calendar-window-event order-window" title="${escapeHtml(orderWindowLabel(event.value))}">Pedido · ${escapeHtml(event.value.order_number || "Sem número")}</span>`;
+        return `<span class="calendar-window-event order-window" title="${escapeHtml(orderWindowLabel(event.value))}">${escapeHtml(event.value.client_name || "Cliente não informado")} · Pedido ${escapeHtml(event.value.order_number || "Sem número")}</span>`;
       }
       if (event.kind === "work") {
         const work = event.value;
@@ -381,7 +340,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
       const castingDetails = isCasting && (castingRange || castingMinutes)
         ? ` · concretagem ${castingRange || "em horário cadastrado"}${castingMinutes ? ` · ${formatDurationMinutes(castingMinutes)}` : ""}`
         : "";
-      const title = `${phaseEventLabel(event)} · ${formatDateBR(date)}${castingDetails}${value.forecast_kind ? " · previsão sem reserva gravada" : ""}${event.kind === "curing" ? " · cura não ocupa posição" : ""}`;
+      const title = `${phaseEventLabel(event)} · ${formatDateBR(date)}${castingDetails}${value.forecast_kind ? " · previsão sem reserva gravada" : ""}`;
       const label = !useLegacyScheduleView()
         ? `${phaseEventLabel(event)}${isCasting && castingMinutes ? ` · ${castingMinutes} min` : ""}`
         : `${formatOrder(order)} · ${value.piece_name || "produção"} · ${Number(value.planned_quantity)} un.`;
@@ -389,7 +348,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     }).join("");
     const remainingEvents = events.length - eventLimit;
     const positionLabel = day.is_working
-      ? `${stats.occupied}/${stats.positionCount} posições${stats.overCapacity ? " · conflito" : ""}`
+      ? `${stats.plannedUnits} peça(s)${stats.overCapacity ? " · capacidade excedida" : ""}`
       : stats.plannedUnits ? `Sem produção · ${stats.plannedUnits} concretagem(ns)` : "Sem produção";
     const capacityUsage = dailyCapacityUsageFor(date);
     const minuteUsage = capacityUsage && Number(capacityUsage.minutesUsed) > 0
@@ -443,9 +402,9 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     const headings = Array.from({ length: count }, (_, index) => {
       const date = addDays(start, index);
       const day = getDay(date) || { is_working: false };
-      const stats = positionStats(date);
+      const stats = capacityStats(date);
       const capacity = dailyCapacityTitle(date);
-      return `<div class="gantt-cell ${day.is_working ? "" : "off"}" data-calendar-date="${date}" title="${formatDateBR(date)} · ${day.is_working ? `${stats.occupied}/${stats.positionCount} posições` : "sem produção"}${capacity ? ` · ${capacity}` : ""}"><span>${Number(date.slice(-2))}</span><small>${day.is_working ? `${stats.occupied}/${stats.positionCount}` : "—"}</small></div>`;
+      return `<div class="gantt-cell ${day.is_working ? "" : "off"}" data-calendar-date="${date}" title="${formatDateBR(date)} · ${day.is_working ? `${stats.occupied}/${stats.available} min` : "sem produção"}${capacity ? ` · ${capacity}` : ""}"><span>${Number(date.slice(-2))}</span><small>${day.is_working ? `${stats.occupied}/${stats.available} min` : "—"}</small></div>`;
     }).join("");
     let rows = "";
     const appendRow = (label, getContent, rowClass = "") => {
@@ -453,54 +412,22 @@ export function initializePlanning({ planningRepository, operationsRepository, n
       for (let index = 0; index < count; index += 1) {
         const date = addDays(start, index);
         const day = getDay(date) || { is_working: false };
-        const stats = positionStats(date);
-        rows += `<div class="gantt-cell ${day.is_working ? "" : "off"} ${stats.overCapacity ? "over" : ""}" data-calendar-date="${date}" title="${formatDateBR(date)} · ${day.is_working ? `${stats.occupied}/${stats.positionCount} posições` : "sem produção"}">${getContent(date)}</div>`;
+        const stats = capacityStats(date);
+        rows += `<div class="gantt-cell ${day.is_working ? "" : "off"} ${stats.overCapacity ? "over" : ""}" data-calendar-date="${date}" title="${formatDateBR(date)} · ${day.is_working ? `${stats.occupied}/${stats.available} min` : "sem produção"}">${getContent(date)}</div>`;
       }
     };
     const ganttUnitsFor = (date, kind, positionCode = null) => unitsInRange.filter((unit) => {
-      if (kind === "preparation") return unit.preparation_start_date && date >= unit.preparation_start_date && date <= unit.preparation_end_date && (!positionCode || unit.position_code === positionCode);
+      if (kind === "preparation") return getDay(date)?.is_working && unit.preparation_start_date && date >= unit.preparation_start_date && date <= unit.preparation_end_date && (!positionCode || unit.position_code === positionCode);
       if (kind === "casting") return unit.planned_cast_date === date && (!positionCode || unit.position_code === positionCode);
       if (kind === "curing") return unit.planned_cure_start_date && unit.planned_cure_end_date && date >= unit.planned_cure_start_date && date <= unit.planned_cure_end_date;
       return unit.planned_finish_date === date;
     });
-    const positionMeta = new Map(state.positions.map((position) => [position.code, position]));
-    const positionCodes = [...new Set([...DEFAULT_POSITION_CODES, ...state.positions.map((position) => position.code)])].sort();
-    rows += `<div class="gantt-stage-heading">Preparação e concretagem · ocupam a posição nos dias marcados</div>`;
-    for (const code of positionCodes) {
-      const position = positionMeta.get(code);
-      const unavailable = position?.status !== "disponivel";
-      appendRow(`${code}${unavailable ? " · manutenção" : ""}`, (date) => {
-        if (!useLegacyScheduleView()) {
-          const preparation = ganttUnitsFor(date, "preparation", code).map((unit) => {
-            const order = orderById(unit.order_id);
-            return `<span class="gantt-work preparation-work ${unit.forecast_kind === "quote" ? "quote-forecast" : ""}" title="${escapeHtml(phaseEventLabel({ kind: "preparation", value: unit }))}">${escapeHtml(order?.order_number || "Pedido")} · preparar forma</span>`;
-          }).join("");
-          const casting = ganttUnitsFor(date, "casting", code).map((unit) => {
-            const orderId = unit.order_id;
-            const order = orderById(orderId);
-            const label = `${escapeHtml(order?.order_number || "Pedido")} · ${escapeHtml(unitPieceLabel(unit))}`;
-            return `<span class="gantt-work casting-work ${unit.forecast_kind === "quote" ? "quote-forecast" : ""}" title="${escapeHtml(phaseEventLabel({ kind: "casting", value: unit, quantity: 1 }))}">${label}</span>`;
-          }).join("");
-          return preparation + casting;
-        }
-        return "";
-      }, unavailable ? "position-unavailable" : "position-label");
+    for (const [kind, label, className] of [["preparation", "Preparação", "preparation-work"], ["casting", "Concretagem", "casting-work"]]) {
+      appendRow(label, (date) => ganttUnitsFor(date, kind).map((unit) =>
+        '<span class="gantt-work ' + className + '" title="' + escapeHtml(phaseEventLabel({ kind, value: unit, quantity: 1 })) + '">' + escapeHtml(phaseEventLabel({ kind, value: unit, quantity: 1 })) + '</span>'
+      ).join(""), "phase-label");
     }
-    if (!useLegacyScheduleView()) {
-      const unallocatedUnits = unitsInRange.filter((unit) => unit.planned_cast_date >= start && unit.planned_cast_date <= end && !unit.position_code);
-      if (unallocatedUnits.length) {
-        appendRow("Sem posição alocada", (date) => unallocatedUnits.filter((unit) => unit.planned_cast_date === date).map((unit) => {
-          const order = orderById(unit.order_id);
-          return `<span class="gantt-work unallocated-work" title="Concretagem sem posição atribuída">${escapeHtml(order?.order_number || "Pedido")} · ${escapeHtml(unitPieceLabel(unit))}</span>`;
-        }).join(""), "position-unavailable");
-      }
-    } else {
-      appendRow("Programação resumida · sem posição individual", (date) => schedulesForDate(date).map((schedule) => {
-        const order = orderById(schedule.order_id);
-        return `<button class="gantt-work casting-work" type="button" data-order-event="${escapeHtml(schedule.order_id)}" data-work-date="${date}" title="${escapeHtml(scheduleLabel(schedule))}">${escapeHtml(order?.order_number || "Pedido")} · ${escapeHtml(schedule.piece_name || "produção")} ×${Number(schedule.planned_quantity) || 0}</button>`;
-      }).join(""), "position-unavailable");
-    }
-    rows += `<div class="gantt-stage-heading">Cura · intervalo corrido, sem ocupar posição</div>`;
+    rows += `<div class="gantt-stage-heading">Cura · intervalo corrido</div>`;
     appendRow("Cura", (date) => ganttUnitsFor(date, "curing").map((unit) => {
       const order = orderById(unit.order_id);
       return `<span class="gantt-work curing-work ${unit.forecast_kind === "quote" ? "quote-forecast" : ""}" title="${escapeHtml(order?.order_number || "Pedido")} · ${escapeHtml(unitPieceLabel(unit))} · cura de ${formatDateBR(unit.planned_cure_start_date)} a ${formatDateBR(unit.planned_cure_end_date)}">${escapeHtml(order?.order_number || "Pedido")} · ${escapeHtml(unitPieceLabel(unit))}</span>`;
@@ -521,20 +448,20 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     const hasPhaseEvents = !useLegacyScheduleView() ? unitsInRange.length > 0 : state.schedules.length > 0;
     const empty = hasRows || hasPhaseEvents ? "" : '<div class="gantt-empty">Nenhuma concretagem, etapa, pedido ou obra neste mês.</div>';
     $('planningCalendarState').className = "calendar-state calendar-gantt-view";
-    $('planningCalendarState').innerHTML = `<div class="gantt-wrap"><div class="gantt-group"><div class="gantt-resource">Etapas e posições de produção<span>${count} dias · quatro posições físicas · a cura não ocupa posição</span></div><div class="gantt-timeline gantt-head" style="${template}"><div class="gantt-label">Etapa / recurso</div>${headings}</div><div class="gantt-timeline" style="${template}">${rows}${empty}</div></div></div>`;
+    $('planningCalendarState').innerHTML = `<div class="gantt-wrap"><div class="gantt-group"><div class="gantt-resource">Etapas de produção<span>${count} dias · capacidade diária em minutos</span></div><div class="gantt-timeline gantt-head" style="${template}"><div class="gantt-label">Etapa / recurso</div>${headings}</div><div class="gantt-timeline" style="${template}">${rows}${empty}</div></div></div>`;
     $('planningCalendarHeading').textContent = `Gantt · ${new Date(`${start}T00:00:00.000Z`).toLocaleDateString("pt-BR", { month: "long", year: "numeric", timeZone: "UTC" })}`;
   }
 
   // Indicadores de capacidade e conflitos do intervalo atualmente visível.
   function renderSummary() {
     const workingDays = state.days.filter((day) => day.is_working);
-    const capacityPositions = workingDays.reduce((sum) => sum + activePositionCount(), 0);
-    const plannedPositions = workingDays.reduce((sum, day) => sum + positionStats(day.date).occupied, 0);
-    const occupancy = capacityPositions ? Math.round(plannedPositions / capacityPositions * 100) : 0;
-    const alertDays = state.days.filter((day) => positionStats(day.date).overCapacity).length;
+    const availableMinutes = workingDays.reduce((sum, day) => sum + Number(day.capacity_minutes || 0), 0);
+    const usedMinutes = workingDays.reduce((sum, day) => sum + capacityStats(day.date).occupied, 0);
+    const occupancy = availableMinutes ? Math.round(usedMinutes / availableMinutes * 100) : 0;
+    const alertDays = state.days.filter((day) => capacityStats(day.date).overCapacity).length;
     const activeOrders = state.orders.filter((order) => activeStatuses.has(order.status)).length;
     const today = getDay(localToday());
-    const todayStats = today ? positionStats(today.date) : null;
+    const todayStats = today ? capacityStats(today.date) : null;
     const bounds = visibleBounds();
     const exceptionCount = state.exceptions.length;
     const eventCount = !useLegacyScheduleView()
@@ -545,7 +472,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     $('planningCalendarSummary').textContent = `${workingDays.length} dias úteis · ${eventCount} ${eventCount === 1 ? "concretagem" : "concretagens"} no período · ${datedOrders} pedido${datedOrders === 1 ? "" : "s"} e ${datedWorks} obra${datedWorks === 1 ? "" : "s"} no período · ${exceptionCount} atividade${exceptionCount === 1 ? "" : "s"} de calendário.`;
     $('planningOrdersKpi').textContent = String(activeOrders);
     $('planningOccupancyKpi').textContent = `${occupancy}%`;
-    $('planningCapacityKpi').textContent = todayStats ? `${todayStats.occupied}/${todayStats.positionCount}` : "—";
+    $('planningCapacityKpi').textContent = todayStats ? `${todayStats.occupied}/${todayStats.available} min` : "—";
     $('planningAlertsKpi').textContent = String(alertDays);
   }
 
@@ -573,8 +500,6 @@ export function initializePlanning({ planningRepository, operationsRepository, n
       days: state.days,
       exceptions: state.exceptions,
       schedules: state.schedules,
-      positions: state.positions,
-      capacityByPositions: state.capacityByPositions,
       startedOrderIds: [...state.startedOrderIds].sort(),
       settings: state.settings,
     });
@@ -656,16 +581,13 @@ export function initializePlanning({ planningRepository, operationsRepository, n
         : "";
       return `<article class="scenario-order ${order.feasible ? "feasible" : "infeasible"}"><div><strong>${escapeHtml(order.orderNumber || "Pedido")}</strong><span>${order.status === "orcamento" ? "Orçamento · hipótese" : "Fila aprovada · previsão"}${escapeHtml(castingLoad)}</span></div><div><strong>${escapeHtml(order.forecastEndDate ? formatDateBR(order.forecastEndDate) : "Sem data")}</strong><span>Fim do último acabamento</span></div><div><strong>${escapeHtml(outcome)}</strong><span>Limite ${formatDateBR(order.maximumDueDate)} · ${quantityWithinLimit}/${order.totalRequestedQuantity} un. cabem em ${maximumDays} dias</span></div>${issues ? `<small>${escapeHtml(issues)}</small>` : ""}</article>`;
     }).join("");
-    const bottleneck = scenario.bottleneck
-      ? `Maior carga: ${scenario.bottleneck.positionCode}, ${scenario.bottleneck.occupiedDays} dia(s) ocupados (${scenario.bottleneck.preparationDays} de preparação e ${scenario.bottleneck.castingDays} de concretagem).`
-      : "Sem posição ocupada no cenário.";
     const peakCapacityDay = (scenario.dailyCapacityUsage || [])
       .filter((entry) => Number(entry.minutesUsed) > 0 && Number(entry.capacityMinutes) > 0)
       .sort((a, b) => Number(b.minutesUsed) / Number(b.capacityMinutes) - Number(a.minutesUsed) / Number(a.capacityMinutes))[0];
     const peakCapacity = peakCapacityDay
       ? `Pico diário de concretagem: ${formatDurationMinutes(peakCapacityDay.minutesUsed)} de ${formatDurationMinutes(peakCapacityDay.capacityMinutes)} em ${formatDateBR(peakCapacityDay.date)}.`
       : "";
-    result.innerHTML = `<p class="scenario-caption">${scenario.orderCount} pedido(s) · ${scenario.totalUnits} unidade(s) com posição prevista · ${escapeHtml(bottleneck)} ${escapeHtml(peakCapacity)} Unidades sem vaga permanecem aguardando posição.</p><div class="scenario-orders">${cards}</div>`;
+    result.innerHTML = `<p class="scenario-caption">${scenario.orderCount} pedido(s) · ${scenario.totalUnits} unidade(s) programada(s) · ${escapeHtml(peakCapacity)} Unidades sem capacidade permanecem aguardando capacidade.</p><div class="scenario-orders">${cards}</div>`;
   }
 
   async function simulateSelectedOrders() {
@@ -873,10 +795,10 @@ export function initializePlanning({ planningRepository, operationsRepository, n
         : finishing?.plannedStartAt
           ? `acabamento previsto em ${formatLocalTime(finishing.plannedStartAt)}`
           : "acabamento a definir";
-      return `<li><strong>${escapeHtml(unit.positionCode)}</strong> · concretagem ${formatLocalTime(casting?.plannedStartAt)}–${formatLocalTime(casting?.plannedEndAt)} · cura até ${formatLocalTime(curing?.plannedEndAt)} · ${finishingLabel}</li>`;
+      return `<li><strong>Concretagem</strong> ${formatLocalTime(casting?.plannedStartAt)}–${formatLocalTime(casting?.plannedEndAt)} · cura até ${formatLocalTime(curing?.plannedEndAt)} · ${finishingLabel}</li>`;
     }).join("");
     const phasePreview = phaseRows
-      ? `<div class="plan-phases"><strong>Etapas do prazo</strong><p>Concretagem, cura e acabamento; a preparação da forma antecede a concretagem quando necessária.</p><ul>${phaseRows}</ul>${timedUnits.length > 8 ? `<span>Mostrando 8 de ${timedUnits.length} unidades.</span>` : ""}</div>`
+      ? `<div class="plan-phases"><strong>Etapas do prazo</strong><p>Concretagem, cura e acabamento; a preparação por tipo e seção antecede a concretagem quando necessária.</p><ul>${phaseRows}</ul>${timedUnits.length > 8 ? `<span>Mostrando 8 de ${timedUnits.length} unidades.</span>` : ""}</div>`
       : "";
     const shift = state.dragContext
       ? `<p>Data da atividade: ${formatDateBR(state.dragContext.sourceDate)} → ${formatDateBR(state.dragContext.targetDate)}. Início do pedido: ${formatDateBR(order?.start_date)} → ${formatDateBR(plan.startDate)}; prazo: ${order?.requested_due_date ? formatDateBR(order.requested_due_date) : "sem prazo"} → ${plan.dueDate ? formatDateBR(plan.dueDate) : "sem prazo"}; fim planejado: ${previousEnd} → ${nextEnd}.</p>`
@@ -970,14 +892,18 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     state.selectedDate = date;
     const day = getDay(date) || { is_working: false, capacity_minutes: 0 };
     const manual = state.exceptions.find((item) => item.kind === "personalizada" && item.start_date === date && item.end_date === date && Number(item.priority || 0) >= 100);
-    $('calendarDayTitle').textContent = `Ajustar ${formatDateBR(date)}`;
+    $('calendarDayTitle').textContent = `Produção de ${formatDateBR(date)}`;
     $('dayDate').value = date;
     $('dayWorking').checked = Boolean(day.is_working);
-    $('dayCapacity').value = day.is_working ? 480 : 0;
+    $('dayCapacity').value = day.is_working ? Number(day.capacity_minutes || 0) : 0;
     $('dayNote').value = manual?.notes || "";
     $('restoreCalendarDay').hidden = !manual;
     $('restoreCalendarDay').dataset.activityId = manual?.id || "";
     showStatus("calendarDayStatus", "");
+    const events = phaseEventsForDate(date);
+    $('calendarDayProduction').innerHTML = '<h4>Produção neste dia</h4>' + (events.length
+      ? events.map((event) => '<div class="activity-item"><div class="activity-item-main"><strong>' + escapeHtml(phaseEventLabel(event)) + '</strong><span>' + event.quantity + ' unidade(s)' + (event.value.forecast_kind === 'quote' ? ' · orçamento simulado' : '') + '</span></div></div>').join('')
+      : '<p class="form-help">Nenhuma peça programada para este dia.</p>');
     renderDayActivities(date);
     $('calendarDayModal').hidden = false;
     renderCalendar();
@@ -990,7 +916,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
       container.innerHTML = '<p class="form-help">Nenhuma atividade cadastrada para este dia.</p>';
       return;
     }
-    container.innerHTML = `<h4>Atividades neste dia</h4>${activities.map((activity) => `<div class="activity-item"><div class="activity-item-main"><strong>${escapeHtml(activity.name)}</strong><span>${escapeHtml(activityKindLabels[activity.kind] || activity.kind)} · ${formatDateBR(activity.start_date)}${activity.end_date !== activity.start_date ? ` até ${formatDateBR(activity.end_date)}` : ""} · ${activity.is_working ? "concretagem liberada · até quatro posições" : "sem concretagem"}</span></div><div class="activity-item-actions"><button class="icon-btn" type="button" data-day-action="edit" data-activity-id="${escapeHtml(activity.id)}">Editar</button><button class="icon-btn" type="button" data-day-action="delete" data-activity-id="${escapeHtml(activity.id)}">Excluir</button></div></div>`).join("")}`;
+    container.innerHTML = `<h4>Atividades neste dia</h4>${activities.map((activity) => `<div class="activity-item"><div class="activity-item-main"><strong>${escapeHtml(activity.name)}</strong><span>${escapeHtml(activityKindLabels[activity.kind] || activity.kind)} · ${formatDateBR(activity.start_date)}${activity.end_date !== activity.start_date ? ` até ${formatDateBR(activity.end_date)}` : ""} · ${activity.is_working ? "concretagem liberada pela capacidade do dia" : "sem concretagem"}</span></div><div class="activity-item-actions"><button class="icon-btn" type="button" data-day-action="edit" data-activity-id="${escapeHtml(activity.id)}">Editar</button><button class="icon-btn" type="button" data-day-action="delete" data-activity-id="${escapeHtml(activity.id)}">Excluir</button></div></div>`).join("")}`;
   }
 
   function closeCalendarDay() {
@@ -1022,7 +948,6 @@ export function initializePlanning({ planningRepository, operationsRepository, n
 
   async function openCalendarSettings() {
     $('calendarSettingsModal').hidden = false;
-    $('castingStartTimeField').hidden = true;
     showStatus("calendarSettingsStatus", "Carregando regra semanal…");
     try {
     const result = await planningRepository.getCalendarSettings();
@@ -1030,8 +955,6 @@ export function initializePlanning({ planningRepository, operationsRepository, n
       const settings = result.settings || {};
       const rules = new Map((result.rules || []).map((rule) => [Number(rule.weekday), rule]));
       $('defaultCapacityMinutes').value = 480;
-      $('castingStartTimeField').hidden = !result.productionTiming;
-      $('castingStartTime').value = `${String(result.productionTiming?.castingStartHour ?? 8).padStart(2, "0")}:00`;
       document.querySelectorAll("[data-weekday]").forEach((input) => {
         const weekday = Number(input.dataset.weekday);
         const rule = rules.get(weekday);
@@ -1057,9 +980,6 @@ export function initializePlanning({ planningRepository, operationsRepository, n
       capacityMinutes: input.checked ? 480 : 0,
     }));
     const payload = { defaultCapacityMinutes, rules };
-    if (!$('castingStartTimeField').hidden) {
-      payload.castingStartHour = Number($('castingStartTime').value.split(":")[0]);
-    }
     const button = $('saveCalendarSettings');
     const oldText = button.textContent;
     button.disabled = true;
@@ -1144,8 +1064,6 @@ export function initializePlanning({ planningRepository, operationsRepository, n
       state.schedules = planning.schedules || [];
       state.unitPlanningAvailable = Array.isArray(planning.productionOrders);
       state.productionOrders = planning.productionOrders || [];
-      state.positions = planning.positions || [];
-      state.capacityByPositions = planning.capacityByPositions || [];
       state.startedOrderIds = planning.startedOrderIds || [];
       state.settings = settings.settings ? { ...settings.settings, rules: settings.rules || [] } : state.settings;
       const previousScenarioInputKey = state.scenarioInputKey;
@@ -1156,6 +1074,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
         invalidateScenario();
       }
       renderCalendar();
+      await simulateSelectedOrders();
     } catch (error) {
       if (quiet && state.days.length) return;
       state.scenario = null;
@@ -1187,7 +1106,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
         endDate: date,
         name: $('dayNote').value.trim() || `Ajuste manual de ${formatDateBR(date)}`,
         isWorking: $('dayWorking').checked,
-        capacityMinutes: $('dayWorking').checked ? 480 : 0,
+        capacityMinutes: $('dayWorking').checked ? Number($('dayCapacity').value) : 0,
         notes: $('dayNote').value.trim(),
       });
       closeCalendarDay();
