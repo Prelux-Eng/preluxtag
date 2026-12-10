@@ -305,11 +305,7 @@ async function readOperationsData(db: any, organizationId: string) {
       client_name: clientById.get(order.client_id) || "",
       work_name: workById.get(order.work_id) || "",
       items: itemsByOrder.get(order.id) || [],
-      waitingForMold: (itemsByOrder.get(order.id) || []).some((item: any) => {
-        const piece: any = pieceById.get(item.piece_type_id);
-        const code = moldCatalogsByPiece.get(item.piece_type_id)?.calha;
-        return piece?.piece_kind === "calha" && !molds.some((mold: any) => mold.catalog_code === code && mold.status === "ativo");
-      }),
+      waitingForMold: false,
       hasResourceAllocation: (itemsByOrder.get(order.id) || []).some((item) => allocatedItemIds.has(item.id)),
       waitingForPosition: !["cancelado", "entregue", "concluido"].includes(order.status) && (itemsByOrder.get(order.id) || []).some((item) =>
         (unitsByItem.get(item.id) || 0) < Number(item.quantity)
@@ -790,13 +786,7 @@ async function handler(request: Request) {
         productionMinutesPerUnit: castingMinutes,
         observations: textValue(input.observations, "as observações", 1000),
       };
-      const moldCatalogs = input.moldCatalogs && typeof input.moldCatalogs === "object" ? input.moldCatalogs as Record<string, unknown> : {};
-      const requiredRoles = pieceKind === "braco" ? ["braco"] : ["leito", "lateral"];
-      const selectedMolds: Record<string, string> = {};
-      for (const role of requiredRoles) selectedMolds[role] = textValue(moldCatalogs[role], `o molde ${role.toUpperCase()}`, 40, true);
-      if (pieceKind === "braco" && (moldCatalogs.leito || moldCatalogs.lateral)) throw badRequest("Braço usa somente um molde BRAÇO.");
-      if (pieceKind !== "braco" && moldCatalogs.braco) throw badRequest("Pilar e Viga usam um molde LEITO e um LATERAL.");
-      const { data, error } = await db.rpc("save_piece_type", { p_org_id: organizationId, p_record: record, p_mold_catalogs: selectedMolds });
+      const { data, error } = await db.rpc("save_piece_type", { p_org_id: organizationId, p_record: record, p_mold_catalogs: {} });
       if (error) throwDbError(error, "Não foi possível salvar o tipo de peça.");
       let planning: Record<string, unknown>;
       try {
