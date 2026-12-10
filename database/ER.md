@@ -104,3 +104,9 @@ As tabelas operacionais e as novas tabelas mantêm RLS ligado sem policies públ
 `factory_plan_revisions` guarda uma revisão por organização. Triggers nas tabelas que alimentam a fila e nas tabelas que recebem reservas incrementam a revisão uma vez por transação. A simulação registra a revisão lida; `commit_factory_simulation` adquire um bloqueio transacional da organização e rejeita cenários desatualizados. A RPC aprova orçamentos selecionados, substitui somente reservas ainda planejadas e grava unidades, etapas, alocações e resumos na mesma transação.
 
 A confirmação é chamada pela Edge Function `confirm-production-plan`. A rota antiga `commit-order-plan` não grava mais alterações. A tabela de revisão e a RPC permanecem exclusivas do `service_role`; não há políticas de escrita para `anon` ou `authenticated`.
+
+## Alterações na branch de planejamento por peças
+
+`production_orders.preparation_group_key` identifica unidades com preparação compartilhada dentro do pedido. A primeira unidade carrega a etapa, transferida para outra unidade do grupo caso seja retirada. Novos planos criam unidades, etapas e resumos diários, sem criar `allocations`; as relações físicas anteriores ficam preservadas para histórico.
+
+`production_capacity_events` guarda `source_unit_id` (chave, sem FK para a unidade removida), `organization_id` (FK para organização), `scheduled_date`, `production_minutes_snapshot` e `created_at`. Sua finalidade é conservar minutos já concretados após retirada/cascata, com RLS e acesso apenas pelo servidor. A consulta evita duplicação com unidades ativas e eventos históricos de formas.

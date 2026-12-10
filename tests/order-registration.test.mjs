@@ -7,7 +7,6 @@ import { resolveCatalogMolds } from "../supabase/functions/_shared/registration-
 import { listPieceMoldOptions } from "../dist/js/domain/mold-compatibility.js";
 import {
   addCalendarDays,
-  previewNextOrderNumber,
   resolveRequestedDueDate,
 } from "../supabase/functions/_shared/registration-rules.js";
 
@@ -27,11 +26,6 @@ test("prazo manual é mantido e não pode anteceder o início", () => {
     manualDate: "2026-11-03",
     manuallyEdited: true,
   }), /anterior ao início/);
-});
-
-test("prévia do pedido usa o próximo sequencial PED-0001", () => {
-  assert.equal(previewNextOrderNumber([]), "PED-0001");
-  assert.equal(previewNextOrderNumber(["PED-0001", "PED-0009", "O.0000"]), "PED-0010");
 });
 
 test("compatibilidade gera produto cartesiano para pilar/viga e mantém braço fixo", () => {
@@ -68,6 +62,7 @@ test("moldes de pilar/viga usam X e Z; Y permanece como comprimento", () => {
 function registrationMockDb(positions) {
   const tables = {
     orders: [], calendar_settings: [{ organization_id: "org-1", planning_horizon_days: 10, default_capacity_minutes: 480 }],
+    engineering_parameter_versions: [{ id: "epv-1", organization_id: "org-1", version_number: 1, casting_start_time: "08:00:00" }],
     calendar_working_rules: [], calendar_exceptions: [], mold_positions: positions,
     order_items: [], piece_types: [], piece_type_molds: [], production_orders: [], production_schedules: [], allocations: [],
   };

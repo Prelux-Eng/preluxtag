@@ -165,10 +165,7 @@ async function readPlanningData(db: ReturnType<typeof createAdminClient>, organi
       .gte("planned_end_date", startDate)
       .order("planned_cast_date")
       .limit(10000),
-    db.from("mold_positions")
-      .select("id, code, status")
-      .eq("organization_id", organizationId)
-      .order("code"),
+    Promise.resolve({ data: [], error: null }),
   ]);
   if (ordersError) throw ordersError;
   if (schedulesError) throw schedulesError;
@@ -231,9 +228,17 @@ async function readPlanningData(db: ReturnType<typeof createAdminClient>, organi
   const allocationByUnit = new Map((allocationsResult.data || []).map((allocation) => [allocation.production_order_id, allocation]));
   const activePositionCount = (positions || []).filter((position) => position.status !== "em_manutencao").length;
   const occupancyByDate = new Map<string, Set<string>>();
+  const stepsResult = unitIds.length ? await db.from("production_order_steps")
+    .select("production_order_id, step_kind, planned_start_at, planned_end_at")
+    .eq("organization_id", organizationId).in("production_order_id", unitIds).neq("status", "cancelled").limit(30000)
+    : { data: [], error: null };
+  if (stepsResult.error) throw stepsResult.error;
+  const localDay = (value: string | null) => value ? new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date(value)) : null;
   const productionOrders = (units || []).map((unit) => {
     const item = itemById.get(unit.order_item_id);
     const piece = pieceById.get(item?.piece_type_id);
+    const preparation = (stepsResult.data || []).find((step) => step.production_order_id === unit.id && step.step_kind === "preparacao");
+    const casting = (stepsResult.data || []).find((step) => step.production_order_id === unit.id && step.step_kind === "concretagem");
     const allocation = allocationByUnit.get(unit.id);
     const positionCode = positionById.get(allocation?.mold_position_id) || null;
     if (unit.planned_cast_date >= startDate && unit.planned_cast_date <= endDate && positionCode) {
@@ -243,12 +248,16 @@ async function readPlanningData(db: ReturnType<typeof createAdminClient>, organi
     }
     return {
       ...unit,
+      preparation_start_date: localDay(preparation?.planned_start_at || null),
+      preparation_end_date: localDay(preparation?.planned_end_at || null),
+      casting_start_at: casting?.planned_start_at || null,
+      casting_end_at: casting?.planned_end_at || null,
       piece_type_id: item?.piece_type_id || null,
       sequence: item?.sequence || null,
       piece_code: piece?.code || "",
       piece_name: piece ? formatPieceName(piece) : "Peça",
       piece_dimensions: piece ? formatPieceDetails(piece) : "",
-      position_code: positionCode,
+      position_code: null,
       allocation_status: allocation?.status || null,
       scheduled_date: allocation?.scheduled_date || unit.planned_cast_date,
     };
@@ -327,21 +336,16 @@ async function readPlanningPeriods(db: ReturnType<typeof createAdminClient>, org
 }
 
 async function readCalendarSettings(db: ReturnType<typeof createAdminClient>, organizationId: string) {
-  const [{ data: settings, error: settingsError }, { data: rules, error: rulesError }, { data: startHour, error: startHourError }] = await Promise.all([
+  // O horário de início da concretagem vem da versão de Engenharia, não do calendário.
+  const [{ data: settings, error: settingsError }, { data: rules, error: rulesError }] = await Promise.all([
     db.from("calendar_settings").select("default_capacity_minutes, planning_horizon_days").eq("organization_id", organizationId).maybeSingle(),
     db.from("calendar_working_rules").select("weekday, is_working, capacity_minutes").eq("organization_id", organizationId).order("weekday"),
-    db.from("calculation_constants").select("numeric_value").eq("organization_id", organizationId)
-      .eq("constant_key", "casting_start_hour").maybeSingle(),
   ]);
   if (settingsError) throw settingsError;
   if (rulesError) throw rulesError;
-  const productionTiming = startHourError || !startHour
-    ? null
-    : { castingStartHour: Number(startHour.numeric_value) };
   return {
     settings: settings || { default_capacity_minutes: 480, planning_horizon_days: 365 },
     rules: rules || [],
-    productionTiming,
   };
 }
 
@@ -366,29 +370,12 @@ async function saveCalendarSettings(db: ReturnType<typeof createAdminClient>, or
       capacity_minutes: isWorking ? capacityMinutes : 0,
     };
   });
-  const castingStartHourValue = payload.castingStartHour;
-  let castingStartHour: number | null = null;
-  if (castingStartHourValue !== undefined && castingStartHourValue !== null && castingStartHourValue !== "") {
-    castingStartHour = Number(castingStartHourValue);
-    if (!Number.isInteger(castingStartHour) || castingStartHour < 0 || castingStartHour > 23) {
-      throw badRequest("O horário de início da concretagem deve estar entre 00:00 e 23:00.");
-    }
-  }
   const [{ error: settingsError }, { error: rulesError }] = await Promise.all([
     db.from("calendar_settings").upsert({ organization_id: organizationId, default_capacity_minutes: defaultCapacityMinutes }, { onConflict: "organization_id" }),
     db.from("calendar_working_rules").upsert(rules, { onConflict: "organization_id,weekday" }),
   ]);
   if (settingsError) throw settingsError;
   if (rulesError) throw rulesError;
-  if (castingStartHour !== null) {
-    const { error } = await db.from("calculation_constants").upsert({
-      organization_id: organizationId,
-      constant_key: "casting_start_hour",
-      numeric_value: castingStartHour,
-      unit: "h",
-    }, { onConflict: "organization_id,constant_key" });
-    if (error) throw error;
-  }
   return readCalendarSettings(db, organizationId);
 }
 

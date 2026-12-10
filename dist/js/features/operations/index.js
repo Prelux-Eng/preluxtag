@@ -4,6 +4,7 @@
  * (obras, peças, formas e posições) como subtópico da entrada dos pedidos.
  */
 import { CHANNEL_PROFILES, CHANNEL_FIELDS, channelFieldKeys, normalizeChannelGeometry, calculateChannelMetrics } from "../../domain/channel-metrics.js";
+import { nextProductionStep } from "../../domain/production-progress.js";
 
 export function initializeOperations({ operationsRepository, listPieceMoldOptions, navigate }) {
   const $ = (id) => document.getElementById(id);
@@ -12,8 +13,6 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
   const cadastroTabs = [
     ["works", "Obras"],
     ["pieces", "Peças"],
-    ["molds", "Formas e catálogo"],
-    ["positions", "Posições"],
   ];
   const flowStages = [
     ["orders", "Pedido"],
@@ -95,7 +94,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         <img class="operations-hero-art" src="assets/prelux-fabrica.png" alt="" aria-hidden="true" decoding="async" fetchpriority="low" />
         <div class="operations-hero-copy">
           <h2>Do pedido à produção</h2>
-          <p>Registre obra e peças; acompanhe engenharia, projeto e fabricação.</p>
+          <p>Registre pedidos e peças; acompanhe o planejamento e a fabricação.</p>
           <div class="operations-hero-actions">
             <button class="btn hero-catalog-button" id="operationsOpenCadastro" type="button"><img src="assets/icone-cadastro-claro.png" alt="" aria-hidden="true" />Cadastro</button>
           </div>
@@ -109,12 +108,10 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         <div class="card metric-card"><small>Obras ativas</small><strong id="operationsWorksMetric">—</strong></div>
         <div class="card metric-card"><small>Pedidos abertos</small><strong id="operationsOrdersMetric">—</strong></div>
         <div class="card metric-card"><small>Tipos de peça</small><strong id="operationsPiecesMetric">—</strong></div>
-        <div class="card metric-card"><small>Formas disponíveis</small><strong id="operationsMoldsMetric">—</strong></div>
-        <div class="card metric-card"><small>Posições disponíveis</small><strong id="operationsPositionsMetric">—</strong></div>
       </div>
       <div class="operations-status" id="operationsStatus">Carregando cadastros.</div>
       <section class="card operations-panel" id="operationsDataPanel">
-        <div class="operations-section-heading" id="operationsCadastroHeading" hidden><div><h3>Cadastro</h3><p>Obras, peças, catálogo de leito/lateral/braço/placa/calha, formas e posições.</p></div><button class="btn" id="operationsReturnToOrders" type="button">Voltar ao pedido</button></div>
+        <div class="operations-section-heading" id="operationsCadastroHeading" hidden><div><h3>Cadastro</h3><p>Obras e peças com dimensões, volume e peso.</p></div><button class="btn" id="operationsReturnToOrders" type="button">Voltar ao pedido</button></div>
         <nav class="operations-tabs" id="operationsTabs" aria-label="Cadastro dentro da área Pedidos" hidden></nav>
         <div id="operationsTable"></div>
       </section>
@@ -223,8 +220,8 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     metric("operationsWorksMetric", data.works.length);
     metric("operationsOrdersMetric", data.orders.filter((order) => !["concluido", "entregue", "cancelado"].includes(order.status)).length);
     metric("operationsPiecesMetric", data.pieceTypes.length);
-    metric("operationsMoldsMetric", data.molds.filter((mold) => mold.status === "ativo").length);
-    metric("operationsPositionsMetric", state.supportsStage4 ? data.positions.filter((position) => position.status !== "em_manutencao").length : "—");
+
+
   }
 
   function tableHeader(title, description, placeholder, headers) {
@@ -384,27 +381,17 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         <td>${escapeHtml(order.order_number || "Sem número")}<span class="muted">${order.items.reduce((total, item) => total + Number(item.quantity || 0), 0)} peças</span></td>
         <td>${escapeHtml(order.work_name || "Sem obra")}<span class="muted">${escapeHtml(order.client_name || "—")}</span></td>
         <td>${order.items.map((item) => `${escapeHtml(pieceSummary(item))} × ${Number(item.quantity)}`).join("<br>") || "—"}</td>
-        <td>${dateBR(order.start_date)}</td><td>${dateBR(order.requested_due_date)}</td><td>${badge(order.status)}${order.waitingForMold ? '<span class="muted">Aguardando forma própria</span>' : order.waitingForPosition ? '<span class="muted">Aguardando posição</span>' : ""}</td>
+        <td>${dateBR(order.start_date)}</td><td>${dateBR(order.requested_due_date)}</td><td>${badge(order.status)}</td>
         <td><div class="row-actions">${order.hasResourceAllocation ? '<span class="ops-badge warn" title="Os itens são preservados para manter o histórico das alocações.">Alocação registrada</span>' : actionButton("edit", order.id, "Editar")}${labeledOrders.has(order.id) ? actionButton("open-order-labels", order.id, "Etiquetas") : ""}${actionButton("delete-record", order.id, "Apagar")}</div></td>
       </tr>`).join("") : `<tr><td colspan="7" class="empty">Nenhum pedido encontrado.</td></tr>`;
     } else if (state.tab === "engineering") {
-      $("operationsTable").innerHTML = tableHeader("Engenharia", "Confira os itens recebidos e a forma selecionada ou as opções disponíveis. Esta consulta não cria dados nem altera o pedido.", "Pesquisar pedido, cliente ou peça", ["Pedido", "Itens recebidos", "Forma selecionada / opções", "Ações"]);
+      $("operationsTable").innerHTML = tableHeader("Engenharia", "Confira os itens, medidas e tempos recebidos. O planejamento usa os parâmetros técnicos e a capacidade do calendário.", "Pesquisar pedido, cliente ou peça", ["Pedido", "Itens recebidos", "Tipos de peça", "Ações"]);
       const rows = data.orders.filter((order) => `${order.order_number} ${order.client_name} ${order.work_name} ${order.items.map((item) => `${item.piece_name}`).join(" ")}`.toLocaleLowerCase().includes(filter));
       $("operationsRows").innerHTML = rows.length ? rows.map((order) => {
         const itemRows = order.items.map((item) => {
           const piece = data.pieceTypes.find((candidate) => candidate.id === item.piece_type_id);
           const kind = piece?.piece_kind;
-          const options = kind === "placa" ? [] : moldCombinationsFor(kind || "");
-          const molds = piece?.mold_catalogs || {};
-          const compatibility = kind === "calha" ? (molds.calha ? catalogLabel(molds.calha) : "Aguardando forma própria de calha") : kind === "placa"
-            ? "Bancada plana · sem forma"
-            : kind === "braco" && molds.braco
-              ? catalogLabel(molds.braco)
-              : ["pilar", "viga"].includes(kind) && molds.leito && molds.lateral
-                ? `${catalogLabel(molds.leito)} + ${catalogLabel(molds.lateral)}`
-                : options.length
-                  ? `${options.length} combinação(ões) disponíveis`
-                  : "Tipo sem combinação de forma cadastrada";
+          const compatibility = "Preparação compartilhada por tipo e seção · concretagem, cura e acabamento por unidade";
           return `<div><strong>${escapeHtml(pieceSummary(item))}</strong> × ${Number(item.quantity)}<span class="muted">${escapeHtml(compatibility)}</span></div>`;
         }).join("") || "<span class=muted>Pedido sem itens cadastrados.</span>";
         return `<tr><td>${escapeHtml(order.order_number || "Sem número")}<span class="muted">${escapeHtml(order.client_name || order.work_name || "Cliente não informado")}</span></td><td>${itemRows}</td><td>${order.items.length ? `${order.items.length} tipo(s) de peça revisado(s)` : "Aguardando itens"}</td><td><div class="row-actions">${actionButton("edit", order.id, "Abrir pedido")}</div></td></tr>`;
@@ -437,15 +424,14 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       restoreSearchFocus();
       return;
     } else if (state.tab === "pieces") {
-      $("operationsTable").innerHTML = tableHeader("Catálogo de peças", "Tipos fixos, dimensões em centímetros e métricas calculadas automaticamente.", "Pesquisar peça ou medida", ["Peça / dimensões", "Tipo", "Medidas (cm)", "Volume / peso", "Etapas", "Formas", "Ações"]);
+      $("operationsTable").innerHTML = tableHeader("Catálogo de peças", "Tipos fixos, dimensões em centímetros e métricas calculadas automaticamente.", "Pesquisar peça ou medida", ["Peça / dimensões", "Tipo", "Medidas (cm)", "Volume / peso", "Etapas", "Ações"]);
       const rows = data.pieceTypes.filter((piece) => `${piece.code} ${piece.name} ${piece.piece_kind || ""} ${piece.dimensions}`.toLocaleLowerCase().includes(filter));
       $("operationsRows").innerHTML = rows.length ? rows.map((piece) => `<tr>
         <td><strong>${escapeHtml(pieceDisplayName(piece))}</strong><span class="muted">${escapeHtml(pieceDimensionDetail(piece))}</span></td>
         <td>${escapeHtml(pieceTypeLabel(piece.piece_kind))}</td>
         <td>${pieceDimensionsLabel(piece)}</td>
         ${pieceMetricsLabel(piece)}
-        <td>Concretagem, cura e acabamento<span class="muted">preparação da forma quando necessária</span></td>
-        <td>${pieceMoldSummary(piece)}</td>
+        <td>Concretagem, cura e acabamento<span class="muted">uma preparação por tipo e seção no pedido</span></td>
         <td><div class="row-actions">${actionButton("edit", piece.id, "Editar")}${actionButton("archive", piece.id, "Arquivar")}${actionButton("delete-record", piece.id, "Apagar")}</div></td>
       </tr>`).join("") : `<tr><td colspan="7" class="empty">Nenhuma peça encontrada.</td></tr>`;
     } else {
@@ -481,11 +467,17 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
   }
 
   function canFinishUnit(unit, next) {
-    return Boolean(next) && !["cancelled", "scrapped", "pronta"].includes(unit.status) && next.status !== "cancelled";
+    return Boolean(next) && !next.waitingForSharedPreparation && !["cancelled", "scrapped", "pronta"].includes(unit.status) && next.status !== "cancelled";
   }
 
   // Situação do prazo da próxima etapa: sempre texto + cor, nunca só a cor.
   function stepTiming(step) {
+    if (step?.waitingForSharedPreparation) return { tone: "", text: "Aguardando preparação compartilhada" };
+    if (step?.status === "in_progress" && step.actual_start_at) {
+      const started = new Date(step.actual_start_at).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+      const late = step.planned_end_at && new Date(step.planned_end_at) < new Date();
+      return { tone: late ? "bad" : "warn", text: "Em andamento · iniciada em " + started + (late ? " · Atrasada" : "") };
+    }
     if (!step?.planned_start_at) return { tone: "", text: "Sem horário planejado" };
     const start = new Date(step.planned_start_at);
     const end = new Date(step.planned_end_at || step.planned_start_at);
@@ -526,7 +518,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       <p class="production-card-timing${timing.tone ? ` ${timing.tone}` : ""}">${escapeHtml(timing.text)}</p>
       ${finish
         ? `<button class="btn primary production-card-action" type="button" data-ops-action="complete-production-step" data-id="${escapeHtml(next.id)}">Concluir ${escapeHtml(stepLabel(next.step_kind).toLocaleLowerCase("pt-BR"))}</button>`
-        : `<p class="production-card-wait">Aguardando etapa anterior</p>`}
+        : `<p class="production-card-wait">${next?.waitingForSharedPreparation ? "Aguardando preparação compartilhada" : "Aguardando etapa anterior"}</p>`}
     </article>`;
   }
 
@@ -536,7 +528,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const unscheduled = [];
     for (const unit of units) {
       if (unit.status === "pronta") { ready.push(unit); continue; }
-      const next = (unit.steps || []).find((step) => step.status !== "done");
+      const next = nextProductionStep(unit, state.data.productionUnits || []);
       const column = productionColumns.find(([, , kinds]) => kinds.includes(next?.step_kind));
       if (!next || !column) { unscheduled.push(unit); continue; }
       columns.get(column[0]).push({ unit, next });
@@ -574,7 +566,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       $("operationsTable").innerHTML = productionHeader() + `<div class="table-wrap"><table class="operations-table"><thead><tr>${["Pedido", "Peça produzida", "Etapas", "Status da peça", "Ação"].map((header) => `<th>${header}</th>`).join("")}</tr></thead><tbody id="operationsRows"></tbody></table></div>`;
       $("operationsRows").innerHTML = units.length ? units.map((unit) => {
         const order = orders.get(unit.order_id);
-        const next = (unit.steps || []).find((step) => step.status !== "done");
+        const next = nextProductionStep(unit, state.data.productionUnits || []);
         const steps = (unit.steps || []).map((step) => `${escapeHtml(stepLabel(step.step_kind))}: ${escapeHtml(statusLabel(step.status))}`).join(" · ");
         return `<tr><td>${escapeHtml(order?.order_number || "Pedido")}<span class="muted">${badge(order?.status)}</span></td>
           <td><strong>${escapeHtml(unit.piece_name || "Peça")}</strong><span class="muted">${escapeHtml(unit.piece_dimensions || "")} · unidade ${Number(unit.unit_sequence)}</span></td>
@@ -715,6 +707,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     if (state.tab === "molds") return openMoldForm();
   }
 
+  function nextOrderPreview() { return "Gerado ao salvar (10 dígitos)"; }
 
   function registrationWizardBody() {
     return `<section class="ops-registration-step" data-registration-step="1">
@@ -735,8 +728,9 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
           ${inputField("registrationManualClient", "Cliente", "", "text", { required: true })}
         </div>
         ${inputField("registrationStartDate", "Data de início", today(), "date", { required: true })}
-        <div class="ops-form-hint full" id="registrationDeadlineIntro">O prazo será calculado automaticamente depois que as peças e quantidades forem informadas, considerando a capacidade, a concretagem, a cura, o acabamento e a preparação necessária das formas.</div>
+        <div class="ops-form-hint full" id="registrationDeadlineIntro">O prazo será calculado automaticamente depois que as peças e quantidades forem informadas, considerando a capacidade, a concretagem, a cura, o acabamento e a preparação por tipo e seção.</div>
         ${textareaField("registrationOrderObservations", "Observações do pedido")}
+        <div class="field"><label>Número do pedido</label><input class="input" id="registrationOrderPreview" value="${escapeHtml(nextOrderPreview())}" readonly /><span class="form-help">O banco gera um número aleatório de 10 dígitos ao salvar.</span></div>
         <div class="ops-form-hint full" id="registrationWorkMatch" aria-live="polite">A nova obra recebe um número de 6 dígitos ao salvar.</div>
       </div>
     </section>
@@ -753,8 +747,8 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         ${inputField("registrationDimensionX", "Base (cm)", "", "number", { min: 0.001, step: "0.001", required: true })}
         ${inputField("registrationDimensionY", "Comprimento (cm)", "", "number", { min: 0.001, step: "0.001", required: true })}
         ${inputField("registrationDimensionZ", "Altura (cm)", "", "number", { min: 0.001, step: "0.001", required: true })}
-        <div class="ops-form-hint full" id="registrationPositionHint" aria-live="polite">Pilar e viga: a base localiza o leito e a altura localiza a lateral. Braço: base × altura localiza a forma fixa. Placa: largura, altura e espessura; usa bancada plana.</div>
-        <div class="ops-form-hint full">O prazo considera concretagem, cura e acabamento. Se a forma ainda não estiver pronta, inclui também a preparação antes da concretagem.</div>
+        <div class="ops-form-hint full" id="registrationPositionHint" aria-live="polite">Informe as medidas e a quantidade para calcular o prazo de produção.</div>
+        <div class="ops-form-hint full">O prazo considera concretagem, cura e acabamento. As unidades do mesmo tipo e seção no pedido compartilham uma preparação antes da concretagem.</div>
         <div class="ops-computed-metrics full" aria-live="polite"><div><small>Volume</small><strong id="registrationVolumeM3">—</strong><span>m³</span></div><div><small>Peso estimado</small><strong id="registrationWeightKg">—</strong><span>kg</span></div></div>
         ${textareaField("registrationPieceObservations", "Observações da peça")}
         ${textareaField("registrationItemObservations", "Observações do item do pedido")}
@@ -861,9 +855,9 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     toggleChannelMode("registration",kind === "calha");
     const isPlate = kind === "placa";
     const labels = {
-      registrationDimensionX: isPlate ? "Largura (cm) · PLACA" : kind === "braco" ? "Base (cm) · BRAÇO" : "Base (cm) · LEITO",
+      registrationDimensionX: isPlate ? "Largura (cm) · PLACA" : kind === "braco" ? "Base (cm) · BRAÇO" : "Base (cm)",
       registrationDimensionY: isPlate ? "Altura (cm) · PLACA" : "Comprimento (cm)",
-      registrationDimensionZ: isPlate ? "Espessura (cm) · PLACA" : kind === "braco" ? "Altura (cm) · BRAÇO" : "Altura (cm) · LATERAL",
+      registrationDimensionZ: isPlate ? "Espessura (cm) · PLACA" : kind === "braco" ? "Altura (cm) · BRAÇO" : "Altura (cm)",
     };
     for (const [id, labelText] of Object.entries(labels)) {
       const label = document.querySelector(`label[for="${id}"]`);
@@ -874,33 +868,8 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
   }
 
   function updateRegistrationPositionHint() {
-    const kind = $("registrationPieceKind")?.value;
-    if (kind === "calha") { if ($("registrationPositionHint")) $("registrationPositionHint").textContent="A forma própria deve corresponder ao perfil e a todas as medidas. Sem correspondência, o pedido fica aguardando forma."; return; }
-    const x = $("registrationDimensionX")?.value;
-    const z = $("registrationDimensionZ")?.value;
-    const mold = resolveRegistrationMolds(kind, x, z);
-    const availablePositions = (state.data?.positions || []).filter((position) =>
-      position.status !== "em_manutencao" && (kind === "placa"
-        ? position.configuration_kind === "placa"
-        : position.configuration_kind !== "placa")
-    );
-    const message = $("registrationPositionHint");
-    if (!message) return;
-    message.textContent = !kind
-      ? "Escolha o tipo e informe X e Z para localizar a forma compatível automaticamente."
-      : kind === "placa"
-        ? availablePositions.length
-          ? "Placa sem forma: informe largura, altura e espessura. O Planejamento usará a bancada plana cadastrada."
-          : "Placa sem forma: informe largura, altura e espessura. Cadastre uma posição como bancada plana; o pedido poderá ser salvo e ficará aguardando posição."
-      : !x || !z
-        ? "Informe base e altura para localizar a forma; o comprimento também participa do volume e do peso."
-        : !mold
-          ? kind === "braco"
-            ? "Não existe forma fixa de braço com as medidas X × Z no catálogo. Confira o catálogo antes de salvar."
-            : "Não existe no catálogo a combinação LEITO (base) + LATERAL (altura). Confira as medidas cadastradas antes de salvar."
-          : availablePositions.length
-            ? `${mold.label}. O planejamento associa essa forma a uma das ${availablePositions.length} posições físicas e escolhe uma livre no período.`
-            : `${mold.label}. Não há posição física disponível agora; o item poderá ser salvo aguardando posição.`;
+    const hint = $("registrationPositionHint");
+    if (hint) hint.textContent = "Informe as medidas e a quantidade. O prazo considera a capacidade do calendário e as etapas de produção da peça.";
   }
 
   function updateRegistrationMetrics() {
@@ -997,7 +966,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       ${inputField("requestedDueDate", "Prazo estimado pelo sistema", order?.requested_due_date || "", "date", { optional: true, readonly: true })}
       ${selectField("status", "Status", order?.status || "orcamento", statusOptions, { required: true, placeholder: "Selecione o status" })}
       <div class="ops-form-hint full">O prazo é recalculado ao salvar as quantidades, usando o tempo por peça e a capacidade do Planejamento. Concluído é aplicado quando todas as unidades produzidas estiverem Prontas.</div>
-      <div class="field full"><label>Itens do pedido <span>o prazo resulta das etapas e da preparação da forma quando necessária</span></label><div class="ops-items" id="orderItems">${items.map(orderItemRow).join("")}</div><div class="ops-inline-actions"><button class="btn" type="button" id="addOrderItem">Adicionar item</button></div></div>
+      <div class="field full"><label>Itens do pedido <span>o prazo resulta das etapas e da preparação quando necessária</span></label><div class="ops-items" id="orderItems">${items.map(orderItemRow).join("")}</div><div class="ops-inline-actions"><button class="btn" type="button" id="addOrderItem">Adicionar item</button></div></div>
       ${projectEditor}
       ${textareaField("observations", "Observações", order?.observations || "")}
     </div>`;
@@ -1152,11 +1121,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         <div><small>Volume</small><strong id="pieceVolumeM3">—</strong><span>m³</span></div>
         <div><small>Peso estimado</small><strong id="pieceWeightKg">—</strong><span>kg</span></div>
       </div>
-      <div class="ops-form-hint full">O planejamento calcula o prazo pelas etapas de concretagem, cura e acabamento. A preparação da forma entra antes da concretagem quando for necessária.</div>
-      ${selectField("pieceMoldBraco", "Forma BRAÇO", molds.braco || "", armOptions, { required: true, placeholder: "Selecione uma medida" })}
-      ${selectField("pieceMoldPair", "Combinação de formas LEITO × LATERAL", selectedPair, combinations, { required: true, placeholder: "Selecione uma combinação" })}
-      <input type="hidden" id="pieceMoldLeito" name="pieceMoldLeito" value="${escapeHtml(molds.leito || "")}" />
-      <input type="hidden" id="pieceMoldLateral" name="pieceMoldLateral" value="${escapeHtml(molds.lateral || "")}" />
+      <div class="ops-form-hint full">O prazo considera uma preparação por tipo e seção no pedido, concretagem, cura e acabamento.</div>
       ${textareaField("observations", "Observações", piece?.observations || "")}
     </div>`;
     openModal(piece ? "Editar peça" : "Nova peça", "Para placa, informe largura, altura e espessura em centímetros. Volume e peso seguem o cálculo automático existente.", body, "piece", piece);
@@ -1225,7 +1190,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const ids=isRegistration?['registrationDimensionX','registrationDimensionY','registrationDimensionZ']:['dimensionXcm','dimensionYcm','dimensionZcm'];
     [base,g.lengthCm,height].forEach((value,index)=>{if($(ids[index]))$(ids[index]).value=value;});
     if(nameField)nameField.value=pieceDisplayName({piece_kind:'calha',channelGeometry:g});
-    $(prefix+'ChannelHelp').textContent='Área líquida '+formatNumber(metrics.areaCm2,3)+' cm². A forma deve ter o mesmo perfil, vão e comprimento. Para seção especial, a área deve vir do desenho.';
+    $(prefix+'ChannelHelp').textContent='Área líquida '+formatNumber(metrics.areaCm2,3)+' cm². Para seção especial, a área deve vir do desenho.';
   }
 
   function openMoldForm(mold = null) {
@@ -1283,9 +1248,9 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const kind = $("pieceKind")?.value;
     toggleChannelMode("piece",kind === "calha");
     const dimensionLabels = {
-      dimensionXcm: kind === "placa" ? "Largura (cm)" : kind === "braco" ? "Base (cm) · BRAÇO" : "Base (cm) · LEITO",
+      dimensionXcm: kind === "placa" ? "Largura (cm)" : kind === "braco" ? "Base (cm) · BRAÇO" : "Base (cm)",
       dimensionYcm: kind === "placa" ? "Altura (cm)" : "Comprimento (cm)",
-      dimensionZcm: kind === "placa" ? "Espessura (cm)" : kind === "braco" ? "Altura (cm) · BRAÇO" : "Altura (cm) · LATERAL",
+      dimensionZcm: kind === "placa" ? "Espessura (cm)" : kind === "braco" ? "Altura (cm) · BRAÇO" : "Altura (cm)",
     };
     for (const [id, labelText] of Object.entries(dimensionLabels)) {
       const label = document.querySelector(`label[for="${id}"]`);
@@ -1630,7 +1595,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     if (planning.estimatedDueDate) {
       const quantity = Number(planning.requestedUnitCount || planning.totalRequestedQuantity || 0);
       const duration = formatProductionDuration(planning.totalProductionMinutes);
-      summary.textContent = `${planning.simulatedOnly ? "Previsão calculada" : "Prazo calculado pelo sistema"}: ${dateBR(planning.estimatedDueDate)} · ${quantity} ${quantity === 1 ? "peça" : "peças"} · ${duration} de concretagem acumulada. A data também considera capacidade, preparação da forma, cura e acabamento.${planning.simulatedOnly ? " Orçamento simulado, sem reserva de posição." : ""}`;
+      summary.textContent = `${planning.simulatedOnly ? "Previsão calculada" : "Prazo calculado pelo sistema"}: ${dateBR(planning.estimatedDueDate)} · ${quantity} ${quantity === 1 ? "peça" : "peças"} · ${duration} de concretagem acumulada. A data também considera capacidade, preparação, cura e acabamento.${planning.simulatedOnly ? " Orçamento simulado, sem reserva de capacidade." : ""}`;
       return;
     }
     summary.textContent = planning.warning
@@ -1645,7 +1610,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const requiredValues = ["registrationPieceKind"];
     const missing = requiredValues.some((id) => !String($(id)?.value || "").trim());
     const requiredNumbers = ["registrationQuantity", "registrationDimensionX", "registrationDimensionY", "registrationDimensionZ"];
-    const invalid = requiredNumbers.map((id) => $(id)).find((field) => !field?.checkValidity() || !Number.isFinite(Number(field.value)) || Number(field.value) <= 0);
+    const invalid = requiredNumbers.map((id) => $(id)).filter((field) => !field?.disabled).find((field) => !field?.checkValidity() || !Number.isFinite(Number(field.value)) || Number(field.value) <= 0);
     if (missing) {
       showModalError("Selecione o tipo da peça.");
       return;
@@ -1660,12 +1625,6 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const x = Number($("registrationDimensionX").value);
     const y = Number($("registrationDimensionY").value);
     const z = Number($("registrationDimensionZ").value);
-    const molds = resolveRegistrationMolds(kind, x, z);
-    if (!molds) {
-      showModalError("Não encontrei uma forma compatível no catálogo para X e Z. Ajuste as medidas ou atualize o catálogo.");
-      $("registrationDimensionX").focus();
-      return;
-    }
     const savedItems = JSON.parse(form.dataset.registrationSavedItems || "[]");
     button.disabled = true;
     button.textContent = "Salvando item…";
@@ -1681,7 +1640,6 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         dimensionZcm: z,
         pieceObservations: formValue(form, "registrationPieceObservations"),
         itemObservations: formValue(form, "registrationItemObservations"),
-        moldCatalogCodes: molds.codes,
         sequence: savedItems.length + 1,
       });
       renderRegistrationDeadline(response?.planning || {});
@@ -1693,11 +1651,11 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         kindLabel: typeLabels[kind],
         quantity: Number(formValue(form, "registrationQuantity")),
         dimensions: `${formatNumber(x, 3)} × ${formatNumber(y, 3)} × ${formatNumber(z, 3)} cm`,
-        planningLabel: response?.planning?.waitingForMold ? "Aguardando forma própria" : response?.planning?.simulatedOnly
+        planningLabel: response?.planning?.simulatedOnly
           ? "Orçamento · sem reserva; simule no Planejamento"
           : response?.planning?.waitingForPosition
-          ? "Aguardando posição livre"
-          : positions.length ? `Posição: ${positions.join(", ")}` : "Planejamento atualizado",
+          ? "Aguardando capacidade"
+          : "Planejamento atualizado",
       });
       form.dataset.registrationSavedItems = JSON.stringify(savedItems);
       renderRegistrationItems();
@@ -1875,7 +1833,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         const savedOrderLabel = engineeringProject ? "Pedido e projeto" : "Pedido";
         if (updatedWorkClient) savedNotice = "Cliente da obra atualizado; os pedidos vinculados foram sincronizados.";
         if (response?.planning?.simulatedOnly) {
-          savedNotice = `${updatedWorkClient ? `${savedNotice} ` : ""}${savedOrderLabel} salvo. Orçamento simulado, sem reserva de posição.`;
+          savedNotice = `${updatedWorkClient ? `${savedNotice} ` : ""}${savedOrderLabel} salvo. Orçamento simulado, sem reserva de capacidade.`;
         } else if (response?.planning?.warning) {
           savedNotice = `${updatedWorkClient ? `${savedNotice} ` : ""}${savedOrderLabel} ${engineeringProject ? "salvos" : "salvo"}. ${response.planning.warning}`;
         } else if (response?.planning?.removedFromPlan) {
