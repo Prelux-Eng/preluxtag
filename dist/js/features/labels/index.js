@@ -112,6 +112,7 @@ const $ = (id) => document.getElementById(id);
       }
     }
     window.addEventListener('prelux:labels:open',openGeneratedLabels);
+    window.addEventListener('prelux:operations:changed',()=>{openGeneratedLabels({detail:{orderId:generatedOrderId}});});
     $('generatedLabelsBody').addEventListener('click',async event=>{
       const button=event.target.closest('button[data-generated-action]');if(!button)return;
       const action=button.dataset.generatedAction;

@@ -4,7 +4,7 @@
  * (obras, peças, formas e posições) como subtópico da entrada dos pedidos.
  */
 import { CHANNEL_PROFILES, CHANNEL_FIELDS, channelFieldKeys, normalizeChannelGeometry, calculateChannelMetrics } from "../../domain/channel-metrics.js";
-import { nextProductionStep } from "../../domain/production-progress.js";
+import { nextProductionStep, productionReversal } from "../../domain/production-progress.js";
 
 export function initializeOperations({ operationsRepository, listPieceMoldOptions, navigate }) {
   const $ = (id) => document.getElementById(id);
@@ -470,6 +470,12 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     return Boolean(next) && !next.waitingForSharedPreparation && !["cancelled", "scrapped", "pronta"].includes(unit.status) && next.status !== "cancelled";
   }
 
+  function reversalAction(unit, order) {
+    const correction = productionReversal(unit, state.data.productionUnits || [], order);
+    if (!correction) return "";
+    return `<button class="btn production-card-action" type="button" data-ops-action="reopen-production-step" data-id="${escapeHtml(correction.step.id)}"${correction.blockedReason ? ` disabled title="${escapeHtml(correction.blockedReason)}"` : ""}>Desfazer ${escapeHtml(stepLabel(correction.step.step_kind).toLocaleLowerCase("pt-BR"))}</button>${correction.blockedReason ? `<small class="muted">${escapeHtml(correction.blockedReason)}</small>` : ""}`;
+  }
+
   // Situação do prazo da próxima etapa: sempre texto + cor, nunca só a cor.
   function stepTiming(step) {
     if (step?.waitingForSharedPreparation) return { tone: "", text: "Aguardando preparação compartilhada" };
@@ -502,7 +508,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
   function productionHeader() {
     const view = state.productionView;
     return `<div class="operations-list-head"><div><h3>Produzir</h3><p>${view === "board"
-      ? "Quadro do chão de fábrica: cada cartão mostra a próxima etapa da peça e um único botão para concluí-la."
+      ? "Cada cartão mostra a próxima etapa. Use Desfazer para corrigir a última conclusão, informando responsável e motivo."
       : "Conclua cada etapa da unidade. Apagar uma unidade planejada ou em produção reduz a quantidade do pedido e preserva o histórico executado."}</p></div>
       <div class="production-head-tools"><div class="segmented" role="group" aria-label="Visão da produção"><button type="button" data-production-view="board" aria-pressed="${view === "board"}">Quadro</button><button type="button" data-production-view="list" aria-pressed="${view === "list"}">Lista</button></div>
       <input class="search" id="operationsSearch" value="${escapeHtml(state.query)}" placeholder="Pesquisar pedido ou peça" aria-label="Pesquisar produção" /></div></div>`;
@@ -519,6 +525,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       ${finish
         ? `<button class="btn primary production-card-action" type="button" data-ops-action="complete-production-step" data-id="${escapeHtml(next.id)}">Concluir ${escapeHtml(stepLabel(next.step_kind).toLocaleLowerCase("pt-BR"))}</button>`
         : `<p class="production-card-wait">${next?.waitingForSharedPreparation ? "Aguardando preparação compartilhada" : "Aguardando etapa anterior"}</p>`}
+      ${reversalAction(unit, order)}
     </article>`;
   }
 
@@ -547,7 +554,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const readyHtml = `<section class="production-column production-column-ready" aria-labelledby="productionColumn-ready">
       <h4 id="productionColumn-ready">Prontas<span class="production-count">${ready.length}</span></h4>
       <div class="production-column-body">${ready.length
-        ? ready.map((unit) => `<article class="production-card is-good"><header><strong>${escapeHtml(orders.get(unit.order_id)?.order_number || "Pedido")}</strong><span>Unidade ${Number(unit.unit_sequence)}</span></header><p class="production-card-piece">${escapeHtml(unit.piece_name || "Peça")}</p><p class="production-card-timing good">Peça pronta</p></article>`).join("")
+        ? ready.map((unit) => `<article class="production-card is-good"><header><strong>${escapeHtml(orders.get(unit.order_id)?.order_number || "Pedido")}</strong><span>Unidade ${Number(unit.unit_sequence)}</span></header><p class="production-card-piece">${escapeHtml(unit.piece_name || "Peça")}</p><p class="production-card-timing good">Peça pronta</p>${reversalAction(unit, orders.get(unit.order_id))}</article>`).join("")
         : `<p class="production-empty">Nenhuma peça pronta.</p>`}</div>
     </section>`;
     const pending = unscheduled.length
@@ -571,7 +578,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         return `<tr><td>${escapeHtml(order?.order_number || "Pedido")}<span class="muted">${badge(order?.status)}</span></td>
           <td><strong>${escapeHtml(unit.piece_name || "Peça")}</strong><span class="muted">${escapeHtml(unit.piece_dimensions || "")} · unidade ${Number(unit.unit_sequence)}</span></td>
           <td>${steps || "Etapas não cadastradas"}</td><td>${badge(unit.status)}</td>
-          <td><div class="row-actions">${canFinishUnit(unit, next) ? actionButton("complete-production-step", next.id, `Concluir ${escapeHtml(stepLabel(next.step_kind).toLocaleLowerCase("pt-BR"))}`) : unit.status === "pronta" ? "Peça pronta" : "Aguardando etapa"}${["planned", "in_progress"].includes(unit.status) ? actionButton("withdraw-unit", unit.id, "Apagar") : ""}</div></td></tr>`;
+          <td><div class="row-actions">${canFinishUnit(unit, next) ? actionButton("complete-production-step", next.id, `Concluir ${escapeHtml(stepLabel(next.step_kind).toLocaleLowerCase("pt-BR"))}`) : unit.status === "pronta" ? "Peça pronta" : "Aguardando etapa"}${reversalAction(unit, order)}${["planned", "in_progress"].includes(unit.status) ? actionButton("withdraw-unit", unit.id, "Apagar") : ""}</div></td></tr>`;
       }).join("") : `<tr><td colspan="5" class="empty">Nenhuma unidade programada. Confirme um pedido no Planejamento para iniciar a produção.</td></tr>`;
     }
     $("operationsTable").querySelectorAll("[data-production-view]").forEach((button) => {
@@ -1426,6 +1433,27 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       navigate("etiquetas", { detail: { orderId: id, data: state.data } });
       return;
     }
+    if (action === "reopen-production-step") {
+      const owner = (data.productionUnits || []).find((unit) => unit.steps?.some((step) => step.id === id));
+      const order = data.orders.find((entry) => entry.id === owner?.order_id);
+      const correction = owner && productionReversal(owner, data.productionUnits || [], order);
+      if (!correction || correction.step.id !== id || correction.blockedReason) {
+        showStatus(correction?.blockedReason || "Atualize a produção antes de corrigir esta etapa.", true);
+        return;
+      }
+      const shared = correction.step.step_kind === "preparacao";
+      openModal("Desfazer conclusão", `${stepLabel(correction.step.step_kind)} · Pedido ${order?.order_number || ""} · ${owner.piece_name || "Peça"}`,
+        `<p class="operations-help">${shared
+          ? `A preparação voltará a ficar pendente. As concretagens iniciadas automaticamente voltarão à espera em ${correction.affectedUnitCount} peça(s) do grupo.`
+          : "A etapa voltará ao estado anterior à confirmação. Se a peça ou o pedido estiverem concluídos, serão reabertos."} As etiquetas ficam indisponíveis para nova impressão até o pedido ser concluído novamente. O histórico de impressões será preservado.</p>
+        <div class="ops-form-grid">${inputField("correctionResponsible", "Responsável", "", "text", { required: true })}
+        <div class="field full"><label for="correctionReason">Motivo da correção</label><textarea class="input" id="correctionReason" name="correctionReason" required maxlength="1000" rows="3"></textarea></div></div>`,
+        "reopen-production-step", correction.step);
+      $("correctionResponsible").maxLength = 120;
+      $("operationsForm").dataset.expectedEndAt = correction.step.actual_end_at;
+      $("operationsModalSave").textContent = "Confirmar correção";
+      return;
+    }
     if (action === "complete-production-step") {
       if (button.disabled || !confirm("Confirmar a conclusão desta etapa de produção?")) return;
       // Bloqueia o duplo clique enquanto a conclusão está em andamento.
@@ -1692,6 +1720,28 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     if (kind !== "registration" && !form.reportValidity()) return;
     const id = form.dataset.recordId || "";
     const save = $("operationsModalSave");
+    if (save.disabled) return;
+    if (kind === "reopen-production-step") {
+      save.disabled = true;
+      save.textContent = "Corrigindo…";
+      try {
+        const response = await operationsRepository.reopenProductionStep({
+          stepId: id, expectedEndAt: form.dataset.expectedEndAt,
+          responsible: formValue(form, "correctionResponsible"), reason: formValue(form, "correctionReason"),
+        });
+        closeModal();
+        toast(`Conclusão desfeita. ${response?.production?.affectedUnitCount || 1} peça(s) atualizada(s).`);
+        await refreshData(true);
+        window.dispatchEvent(new CustomEvent("prelux:operations:changed", { detail: { kind: "production", id } }));
+      } catch (error) {
+        $("operationsModalStatus").textContent = error.message || "Não foi possível desfazer a conclusão.";
+        $("operationsModalStatus").classList.add("show");
+      } finally {
+        save.disabled = false;
+        save.textContent = "Confirmar correção";
+      }
+      return;
+    }
     let savedNotice = "Cadastro salvo.";
     save.disabled = true;
     save.textContent = "Salvando…";
