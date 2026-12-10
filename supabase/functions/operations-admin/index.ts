@@ -376,7 +376,7 @@ async function replanOpenQueue(
     order.totalPlannedQuantity < order.totalRequestedQuantity
   );
   const warnings = waitingOrders.map((order: any) =>
-    `${order.orderNumber || "Pedido"}: ${order.totalRequestedQuantity - order.totalPlannedQuantity} unidade(s) aguardam posição.`
+    `${order.orderNumber || "Pedido"}: ${order.totalRequestedQuantity - order.totalPlannedQuantity} unidade(s) aguardam capacidade.`
   );
   return {
     committed: true,

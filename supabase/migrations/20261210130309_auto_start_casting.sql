@@ -1,7 +1,14 @@
 begin;
 
 -- Uma etapa iniciada tem começo real e ainda não tem fim real.
-alter table public.production_order_steps drop constraint production_order_steps_check2;
+do $$ declare item record;
+begin
+  for item in select conname from pg_catalog.pg_constraint
+    where conrelid='public.production_order_steps'::regclass and contype='c'
+      and pg_catalog.regexp_replace(pg_catalog.lower(pg_catalog.pg_get_expr(conbin,conrelid)), '[[:space:]()]','','g')
+        in ('actual_start_atisnull=actual_end_atisnull','actual_end_atisnull=actual_start_atisnull')
+  loop execute pg_catalog.format('alter table public.production_order_steps drop constraint %I',item.conname); end loop;
+end; $$;
 alter table public.production_order_steps add constraint production_order_steps_actual_end_requires_start
   check (actual_end_at is null or actual_start_at is not null);
 
@@ -10,6 +17,7 @@ create or replace function public.start_ready_casting(p_org_id uuid, p_order_id 
 returns integer language plpgsql security definer set search_path = '' as $$
 declare v_started integer;
 begin
+  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('prelux-factory-plan:' || p_org_id::text,0));
   perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('prelux-casting:' || p_order_id::text,0));
   update public.production_order_steps s set status='in_progress',
     actual_start_at=coalesce(s.actual_start_at,pg_catalog.now())
@@ -18,6 +26,12 @@ begin
     and po.organization_id=p_org_id and po.order_id=p_order_id
     and o.status in ('aprovado','em_producao','atrasado') and po.status in ('planned','in_progress')
     and s.step_kind='concretagem' and s.status='planned'
+    and exists(select 1 from public.production_orders prepared join public.production_order_steps prep
+      on prep.production_order_id=prepared.id and prep.organization_id=prepared.organization_id
+      where prepared.organization_id=p_org_id and prepared.order_id=p_order_id
+        and prepared.status not in ('cancelled','scrapped') and prep.step_kind='preparacao' and prep.status='done'
+        and (prepared.id=po.id or (po.preparation_group_key is not null
+          and prepared.preparation_group_key=po.preparation_group_key)))
     and not exists(select 1 from public.production_order_steps prior
       where prior.organization_id=p_org_id and prior.production_order_id=po.id
         and prior.sequence<s.sequence and prior.status<>'done')
@@ -53,8 +67,7 @@ create or replace function public.auto_start_casting_after_step()
 returns trigger language plpgsql security definer set search_path = '' as $$
 declare v_order_id uuid;
 begin
-  if (new.step_kind='preparacao' and new.status='done') or
-    (tg_op='INSERT' and new.step_kind='concretagem' and new.status='planned') then
+  if new.step_kind='preparacao' and new.status='done' then
     select order_id into v_order_id from public.production_orders
     where organization_id=new.organization_id and id=new.production_order_id;
     perform public.start_ready_casting(new.organization_id,v_order_id);
