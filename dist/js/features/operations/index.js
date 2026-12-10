@@ -474,8 +474,9 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
   function stepTiming(step) {
     if (step?.waitingForSharedPreparation) return { tone: "", text: "Aguardando preparação compartilhada" };
     if (step?.status === "in_progress" && step.actual_start_at) {
-      const time = new Date(step.actual_start_at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
-      return { tone: "warn", text: `Em andamento · iniciada às ${time}` };
+      const started = new Date(step.actual_start_at).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+      const late = step.planned_end_at && new Date(step.planned_end_at) < new Date();
+      return { tone: late ? "bad" : "warn", text: "Em andamento · iniciada em " + started + (late ? " · Atrasada" : "") };
     }
     if (!step?.planned_start_at) return { tone: "", text: "Sem horário planejado" };
     const start = new Date(step.planned_start_at);
