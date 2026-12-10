@@ -219,3 +219,5 @@ JWT habilitada.
 ## Planejamento por peças — branch de 10/12/2026
 
 A migration `supabase/migrations/20261210122725_piece_capacity_planning.sql` está espelhada em `database/020_piece_capacity_planning.sql` e ainda não foi aplicada ao ambiente ativo. Aplicar depois das migrations de numeração aleatória e calhas de 03/12. Substitui as regras anteriores de posição/forma por capacidade em minutos e preparação compartilhada por tipo/seção no pedido; acrescenta `production_orders.preparation_group_key` e `production_capacity_events`. Novos pedidos recebem dez dígitos aleatórios; históricos não são renumerados. Publicar junto com as funções e o front-end da mesma branch. Detalhes em [Planejamento por peças](../docs/PLANEJAMENTO_POR_PECAS.md).
+
+Em seguida, `20261210130309_auto_start_casting.sql` / `021_auto_start_casting.sql` inicia a concretagem automaticamente ao liberar a preparação, registrando o começo real sem preencher o fim. O banco aceita etapas em andamento com início real e sem término. O ambiente publicado permanece inalterado.
