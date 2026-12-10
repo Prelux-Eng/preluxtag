@@ -1,10 +1,10 @@
 # PRELUX — Pedidos, Planejamento e Etiquetas
 
-> Nesta branch, o planejamento usa peças e capacidade diária em minutos, sem formas ou posições. Veja [as regras e a análise de Engenharia/Projeto](docs/PLANEJAMENTO_POR_PECAS.md). A reestruturação ainda não foi publicada.
+> Publicado em 10/12/2026: planejamento por peças e capacidade diária, sem formas ou posições, e correção de conclusões pelo botão **Desfazer**. Veja [as regras](docs/PLANEJAMENTO_POR_PECAS.md) e o [registro da publicação](docs/PUBLICACAO_2026-12-10.md).
 
 Aplicação PWA da PRELUX para conduzir pedidos, planejamento e etiquetas de produção. A primeira etapa funciona sem login. O front-end é servido como site estático; os dados e as operações de produção usam Supabase (PostgreSQL e Edge Functions).
 
-Site publicado: [PRELUX Etiquetas](https://prelux-emissor-etiquetas.glaubertmiranda15.chatgpt.site/).
+Site publicado: [PRELUX Etiquetas](https://sistema.preluxpremoldados.com.br/).
 
 ## Estrutura
 
