@@ -554,7 +554,7 @@ begin
   v_preparation_days := coalesce(v_preparation_days,5);
   if new.step_kind = 'preparacao' and new.status <> 'cancelled' then
     if new.duration_minutes is not null or new.planned_start_at is null or new.planned_end_at is null then
-      raise exception 'A preparaÃ§Ã£o precisa de horÃ¡rios exatos e nÃ£o recebe duraÃ§Ã£o em minutos.';
+      raise exception 'A preparação precisa de horários exatos e não recebe duração em minutos.';
     end if;
     v_step_date := (new.planned_start_at at time zone v_timezone)::date;
     select min(days.date), max(days.date), count(*)::integer
@@ -571,7 +571,7 @@ begin
     ) days;
     if v_prep_count <> v_preparation_days or v_prep_last >= v_cast_date or v_step_date <> v_prep_first
       or (new.planned_end_at at time zone v_timezone)::date <> v_prep_last then
-      raise exception 'A preparaÃ§Ã£o precisa cobrir os cinco dias Ãºteis imediatamente anteriores Ã  concretagem.';
+      raise exception 'A preparação precisa cobrir os cinco dias úteis imediatamente anteriores à concretagem.';
     end if;
     select cd.capacity_minutes into v_capacity
     from public.calendar_days cd
@@ -579,7 +579,7 @@ begin
       and cd.is_working and cd.capacity_minutes > 0;
     if (new.planned_start_at at time zone v_timezone)::time <> v_shift_start
       or new.planned_start_at <> timezone(v_timezone, v_prep_first + v_shift_start) then
-      raise exception 'A preparaÃ§Ã£o deve comeÃ§ar no inÃ­cio do turno do primeiro dia Ãºtil.';
+      raise exception 'A preparação deve começar no início do turno do primeiro dia útil.';
     end if;
     select cd.capacity_minutes into v_capacity
     from public.calendar_days cd
@@ -587,13 +587,13 @@ begin
       and cd.is_working and cd.capacity_minutes > 0;
     if new.planned_end_at <> timezone(v_timezone, v_prep_last + v_shift_start)
       + make_interval(mins => v_capacity) then
-      raise exception 'A preparaÃ§Ã£o deve terminar no fim do turno do quinto dia Ãºtil.';
+      raise exception 'A preparação deve terminar no fim do turno do quinto dia útil.';
     end if;
   end if;
 
   if new.step_kind = 'concretagem' and new.status <> 'cancelled' then
     if new.duration_minutes is null or new.planned_start_at is null or new.planned_end_at is null then
-      raise exception 'A concretagem precisa de duraÃ§Ã£o e horÃ¡rios planejados exatos.';
+      raise exception 'A concretagem precisa de duração e horários planejados exatos.';
     end if;
     v_step_date := (new.planned_start_at at time zone v_timezone)::date;
     select cd.capacity_minutes into v_capacity
@@ -616,14 +616,14 @@ begin
       where cc.organization_id = new.organization_id
         and cc.constant_key = 'casting_duration_minutes' and cc.unit = 'min';
       if v_legacy_duration is null or new.duration_minutes <> v_legacy_duration then
-        raise exception 'A concretagem deve usar os minutos do tipo de peÃ§a dentro da capacidade do turno.';
+        raise exception 'A concretagem deve usar os minutos do tipo de peça dentro da capacidade do turno.';
       end if;
     end if;
   end if;
 
   if new.step_kind = 'cura' and new.status <> 'cancelled' then
     if new.duration_minutes is null or new.planned_start_at is null or new.planned_end_at is null then
-      raise exception 'A cura precisa de duraÃ§Ã£o e horÃ¡rios planejados exatos.';
+      raise exception 'A cura precisa de duração e horários planejados exatos.';
     end if;
     v_daily_step := new.duration_minutes = v_curing_days * 1440;
     if not v_daily_step then
@@ -632,7 +632,7 @@ begin
       where cc.organization_id = new.organization_id
         and cc.constant_key = 'curing_duration_hours' and cc.unit = 'h';
       if v_legacy_duration is null or new.duration_minutes <> v_legacy_duration then
-        raise exception 'A cura deve respeitar os dias corridos do tipo de peÃ§a ou a duraÃ§Ã£o histÃ³rica.';
+        raise exception 'A cura deve respeitar os dias corridos do tipo de peça ou a duração histórica.';
       end if;
     else
       select cast_step.planned_end_at into v_cast_end
@@ -641,7 +641,7 @@ begin
         and cast_step.production_order_id = new.production_order_id
         and cast_step.step_kind = 'concretagem';
       if v_cast_end is null or new.planned_start_at <> v_cast_end then
-        raise exception 'A cura deve comeÃ§ar assim que a concretagem terminar.';
+        raise exception 'A cura deve começar assim que a concretagem terminar.';
       end if;
     end if;
   end if;
@@ -658,13 +658,13 @@ begin
       and cd.is_working = true and cd.capacity_minutes > 0;
     if v_capacity is null or new.duration_minutes <> v_capacity
       or (new.planned_start_at at time zone v_timezone)::time <> v_shift_start then
-      raise exception 'O acabamento precisa ocupar um turno Ãºtil do calendÃ¡rio.';
+      raise exception 'O acabamento precisa ocupar um turno útil do calendário.';
     end if;
   end if;
 
   if new.duration_minutes is not null and new.planned_start_at is not null and new.planned_end_at is not null
     and extract(epoch from (new.planned_end_at - new.planned_start_at)) / 60 <> new.duration_minutes then
-    raise exception 'Os horÃ¡rios planejados precisam corresponder Ã  duraÃ§Ã£o informada em minutos.';
+    raise exception 'Os horários planejados precisam corresponder à duração informada em minutos.';
   end if;
   if new.planned_start_at is not null and exists (
     select 1 from public.production_order_steps other_step
@@ -675,7 +675,7 @@ begin
       and new.planned_start_at < other_step.planned_end_at
       and new.planned_end_at > other_step.planned_start_at
   ) then
-    raise exception 'As etapas planejadas da mesma peÃ§a nÃ£o podem se sobrepor.';
+    raise exception 'As etapas planejadas da mesma peça não podem se sobrepor.';
   end if;
   return new;
 end;
@@ -757,7 +757,7 @@ begin
   from public.calendar_days cd
   where cd.organization_id = new.organization_id and cd.date = new.work_date;
   if v_capacity is null or not v_is_working or v_capacity < 1 then
-    raise exception 'A programaÃ§Ã£o precisa apontar para um dia Ãºtil com capacidade no calendÃ¡rio.' using errcode = '23514';
+    raise exception 'A programação precisa apontar para um dia útil com capacidade no calendário.' using errcode = '23514';
   end if;
 
   select coalesce(sum(ps.planned_minutes), 0)::bigint
@@ -770,7 +770,7 @@ begin
 
   v_other_minutes := v_other_minutes + public.consumed_production_minutes(new.organization_id,new.work_date,v_capacity);
   if v_other_minutes + new.planned_minutes > v_capacity then
-    raise exception 'A concretagem excede a capacidade diÃ¡ria: % minutos planejados para % minutos disponÃ­veis.',
+    raise exception 'A concretagem excede a capacidade diária: % minutos planejados para % minutos disponíveis.',
       v_other_minutes + new.planned_minutes, v_capacity using errcode = '23514';
   end if;
   return new;
@@ -801,7 +801,7 @@ begin
   if v_scheduled_minutes > 0 and (
     not new.is_working or new.capacity_minutes < v_scheduled_minutes
   ) then
-    raise exception 'O calendÃ¡rio nÃ£o pode reduzir a capacidade abaixo dos % minutos jÃ¡ programados para %.',
+    raise exception 'O calendário não pode reduzir a capacidade abaixo dos % minutos já programados para %.',
       v_scheduled_minutes, new.date using errcode = '23514';
   end if;
   return new;
