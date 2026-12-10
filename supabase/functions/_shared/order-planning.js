@@ -225,7 +225,7 @@ export async function buildPlanningQueue({ db, organizationId, input = {} }) {
 
   const [ordersResult, settingsResult, positionsResult] = await Promise.all([
     db.from("orders")
-      .select("id, order_number, client_id, start_date, requested_due_date, planned_end_date, forecast_end_date, status, created_at")
+      .select("id, order_number, client_id, start_date, requested_due_date, planned_end_date, forecast_end_date, status, created_at, engineering_parameter_version_id")
       .eq("organization_id", organizationId)
       .eq("is_active", true)
       .order("start_date", { ascending: true })
@@ -261,27 +261,33 @@ export async function buildPlanningQueue({ db, organizationId, input = {} }) {
   }
   ensureFourPositions(positionsResult.data);
 
-  // O horário é uma configuração do turno. A duração de concretagem vem do
-  // snapshot de cada item; cura e acabamento continuam em etapas separadas.
-  const [constantsResult, organizationResult] = await Promise.all([
-    db.from("calculation_constants")
-      .select("constant_key, numeric_value, unit")
-      .eq("organization_id", organizationId)
-      .in("constant_key", ["casting_start_hour"]),
+  // O horário vem da mesma fonte do simulador: a versão de Engenharia ligada
+  // ao pedido ou, sem vínculo (orçamento/rascunho), a versão atual. A duração
+  // de concretagem vem do snapshot de cada item; cura e acabamento seguem em
+  // etapas separadas.
+  const targetVersionId = allOrders.find((order) => order.id === targetOrderId)
+    ?.engineering_parameter_version_id ?? null;
+  const versionQuery = db.from("engineering_parameter_versions")
+    .select("casting_start_time")
+    .eq("organization_id", organizationId);
+  const [versionResult, organizationResult] = await Promise.all([
+    targetVersionId
+      ? versionQuery.eq("id", targetVersionId).maybeSingle()
+      : versionQuery.order("version_number", { ascending: false }).limit(1).maybeSingle(),
     db.from("organizations").select("timezone").eq("id", organizationId).maybeSingle(),
   ]);
-  let productionTiming = null;
-  if (!constantsResult.error) {
-    const constants = new Map((constantsResult.data || []).map((row) => [row.constant_key, row]));
-    const startHour = Number(constants.get("casting_start_hour")?.numeric_value ?? 8);
-    if (!Number.isFinite(startHour) || startHour < 0 || startHour > 23) {
-      throw new OrderPlanningError("O horário de início da concretagem é inválido.", 409);
-    }
-    productionTiming = {
-      castStartTime: `${String(Math.trunc(startHour)).padStart(2, "0")}:00`,
-      timeZone: organizationResult.data?.timezone || "America/Sao_Paulo",
-    };
+  throwIfError(versionResult.error, "Não foi possível ler os parâmetros de Engenharia");
+  if (!versionResult.data) {
+    throw new OrderPlanningError("Os parâmetros de Engenharia ainda não foram inicializados.", 409);
   }
+  const castStartTime = String(versionResult.data.casting_start_time ?? "").slice(0, 5);
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(castStartTime)) {
+    throw new OrderPlanningError("O horário de início da concretagem na Engenharia é inválido.", 409);
+  }
+  const productionTiming = {
+    castStartTime,
+    timeZone: organizationResult.data?.timezone || "America/Sao_Paulo",
+  };
 
   const orderIds = orders.map((order) => order.id);
   const [itemsResult, startedUnitsResult, startedLegacyResult, startedAllocationsResult] = await Promise.all([
