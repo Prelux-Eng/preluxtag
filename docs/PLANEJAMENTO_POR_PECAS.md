@@ -49,3 +49,9 @@ Suíte Node cobre preparação compartilhada, separação por pedido/seção, ca
 Migration executada em PostgreSQL local via PGlite, com estrutura extraída por leitura do banco ativo e dados fictícios. Verificados: geração de 200 números com dez dígitos, cadastro de cinco pilares sem formas, confirmação sem alocações, uma preparação, 600 minutos programados, cadastro de viga fora do catálogo e calha sem forma, bloqueio de concretagem antes da preparação, retirada com preservação de carga e conclusão com geração de quatro etiquetas restantes.
 
 Navegador Edge automatizado com API simulada: empresa no calendário inicial; detalhe com pedido, peça e quantidade; formulário com indicação de dez dígitos; ausência de erros JavaScript. O teste não gravou dados no serviço publicado.
+
+## Início imediato da concretagem
+
+Migration `20261210130309_auto_start_casting.sql` / `database/021_auto_start_casting.sql`: ao concluir a preparação compartilhada, as concretagens liberadas do grupo passam imediatamente a `in_progress`, com `actual_start_at` registrado pelo servidor e fim real ainda vazio. Unidade, pedido e programação diária ficam em produção. Não é necessário iniciar a concretagem por outro botão; a conclusão continua manual.
+
+Enquanto a preparação do grupo não for concluída, suas unidades permanecem na coluna Preparação. Quando entram em Concretagem, o cartão mostra “Em andamento” e o horário real de início. Repetir a conclusão da preparação não altera esse horário. A migration aceita início real sem fim real e preserva a validação de que o fim não antecede o início. O ajuste também alcança concretagens já liberadas que ainda estavam planejadas.

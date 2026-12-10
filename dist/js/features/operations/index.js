@@ -4,6 +4,7 @@
  * (obras, peças, formas e posições) como subtópico da entrada dos pedidos.
  */
 import { CHANNEL_PROFILES, CHANNEL_FIELDS, channelFieldKeys, normalizeChannelGeometry, calculateChannelMetrics } from "../../domain/channel-metrics.js";
+import { nextProductionStep } from "../../domain/production-progress.js";
 
 export function initializeOperations({ operationsRepository, listPieceMoldOptions, navigate }) {
   const $ = (id) => document.getElementById(id);
@@ -466,11 +467,16 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
   }
 
   function canFinishUnit(unit, next) {
-    return Boolean(next) && !["cancelled", "scrapped", "pronta"].includes(unit.status) && next.status !== "cancelled";
+    return Boolean(next) && !next.waitingForSharedPreparation && !["cancelled", "scrapped", "pronta"].includes(unit.status) && next.status !== "cancelled";
   }
 
   // Situação do prazo da próxima etapa: sempre texto + cor, nunca só a cor.
   function stepTiming(step) {
+    if (step?.waitingForSharedPreparation) return { tone: "", text: "Aguardando preparação compartilhada" };
+    if (step?.status === "in_progress" && step.actual_start_at) {
+      const time = new Date(step.actual_start_at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+      return { tone: "warn", text: `Em andamento · iniciada às ${time}` };
+    }
     if (!step?.planned_start_at) return { tone: "", text: "Sem horário planejado" };
     const start = new Date(step.planned_start_at);
     const end = new Date(step.planned_end_at || step.planned_start_at);
@@ -511,7 +517,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       <p class="production-card-timing${timing.tone ? ` ${timing.tone}` : ""}">${escapeHtml(timing.text)}</p>
       ${finish
         ? `<button class="btn primary production-card-action" type="button" data-ops-action="complete-production-step" data-id="${escapeHtml(next.id)}">Concluir ${escapeHtml(stepLabel(next.step_kind).toLocaleLowerCase("pt-BR"))}</button>`
-        : `<p class="production-card-wait">Aguardando etapa anterior</p>`}
+        : `<p class="production-card-wait">${next?.waitingForSharedPreparation ? "Aguardando preparação compartilhada" : "Aguardando etapa anterior"}</p>`}
     </article>`;
   }
 
@@ -521,7 +527,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const unscheduled = [];
     for (const unit of units) {
       if (unit.status === "pronta") { ready.push(unit); continue; }
-      const next = (unit.steps || []).find((step) => step.status !== "done");
+      const next = nextProductionStep(unit, state.data.productionUnits || []);
       const column = productionColumns.find(([, , kinds]) => kinds.includes(next?.step_kind));
       if (!next || !column) { unscheduled.push(unit); continue; }
       columns.get(column[0]).push({ unit, next });
@@ -559,7 +565,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       $("operationsTable").innerHTML = productionHeader() + `<div class="table-wrap"><table class="operations-table"><thead><tr>${["Pedido", "Peça produzida", "Etapas", "Status da peça", "Ação"].map((header) => `<th>${header}</th>`).join("")}</tr></thead><tbody id="operationsRows"></tbody></table></div>`;
       $("operationsRows").innerHTML = units.length ? units.map((unit) => {
         const order = orders.get(unit.order_id);
-        const next = (unit.steps || []).find((step) => step.status !== "done");
+        const next = nextProductionStep(unit, state.data.productionUnits || []);
         const steps = (unit.steps || []).map((step) => `${escapeHtml(stepLabel(step.step_kind))}: ${escapeHtml(statusLabel(step.status))}`).join(" · ");
         return `<tr><td>${escapeHtml(order?.order_number || "Pedido")}<span class="muted">${badge(order?.status)}</span></td>
           <td><strong>${escapeHtml(unit.piece_name || "Peça")}</strong><span class="muted">${escapeHtml(unit.piece_dimensions || "")} · unidade ${Number(unit.unit_sequence)}</span></td>
