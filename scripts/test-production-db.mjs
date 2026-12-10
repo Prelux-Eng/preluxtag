@@ -24,6 +24,7 @@ await db.exec(fs.readFileSync(root+'/database/020_piece_capacity_planning.sql','
 await db.exec('alter table production_order_steps rename constraint production_order_steps_check2 to actual_pair_with_other_name');
 await db.exec(fs.readFileSync(root+'/database/021_auto_start_casting.sql','utf8'));
 await db.exec(fs.readFileSync(root+'/database/022_harden_casting_and_production_history.sql','utf8'));
+await db.exec(fs.readFileSync(root+'/database/023_review_fixes_locks_and_revision.sql','utf8'));
 await db.query(`insert into organizations(id,name,slug,timezone) values($1,'Teste','teste','America/Sao_Paulo');`,[org]);
 await db.query(`insert into clients(id,organization_id,name) values($1,$2,'Empresa Teste')`,[client,org]);
 await db.query(`insert into engineering_parameter_versions(organization_id,version_number,preparation_workdays,casting_workdays,curing_calendar_days,finishing_workdays,max_castings_per_workday,maximum_order_calendar_days,casting_start_time,concrete_density_kg_m3) values($1,1,5,1,2,1,4,90,'08:00',2500)`,[org]);
@@ -45,6 +46,27 @@ assert.equal((await db.query('select count(*)::int as n from allocations')).rows
 assert.equal((await db.query("select count(*)::int as n from production_order_steps where step_kind='preparacao'")).rows[0].n,1);
 assert.equal((await db.query('select sum(planned_minutes)::int as n from production_schedules')).rows[0].n,600);
 console.log('PASS: números aleatórios, cadastro sem formas e confirmação transacional de 5 peças com uma preparação, sem alocações.');
+// 023: reconstruir o calendário sem mudança real não altera a revisão do Planejamento.
+const currentRevision=async()=>(await db.query('select revision from factory_plan_revisions where organization_id=$1',[org])).rows[0].revision;
+const revisionBeforeRebuild=await currentRevision();
+assert.ok((await db.query('select count(*)::int as n from calendar_days where organization_id=$1',[org])).rows[0].n>0);
+await db.query('update calendar_days set generated_at=now() where organization_id=$1',[org]);
+assert.equal(await currentRevision(),revisionBeforeRebuild);
+await db.exec('begin');
+await db.query("update calendar_days set note='Mudança real' where organization_id=$1 and date=(select min(date) from calendar_days where organization_id=$1)",[org]);
+assert.ok(await currentRevision()>revisionBeforeRebuild);
+await db.exec('rollback');
+// 023: a etapa segue o horário da versão de Engenharia (08:00), não a constante antiga.
+await db.exec('begin');
+await db.query("update calculation_constants set numeric_value=9 where organization_id=$1 and constant_key='casting_start_hour'",[org]);
+// A preparação confere o início do turno com rigor. Reativá-la força a validação completa:
+// com a constante em 9 h, só passa porque o horário vem da Engenharia (08:00).
+const preparationStep=(await db.query("select id from production_order_steps where step_kind='preparacao' limit 1")).rows[0].id;
+await db.query("update production_order_steps set status='cancelled' where id=$1",[preparationStep]);
+await db.query("update production_order_steps set status='planned' where id=$1",[preparationStep]);
+await assert.rejects(()=>db.query("update production_order_steps set planned_start_at=planned_start_at+interval '1 hour' where id=$1",[preparationStep]),/início do turno/);
+await db.exec('rollback');
+console.log('PASS: calendário reconstruído sem mudança não incrementa a revisão; etapas validam pelo horário da Engenharia.');
 // Uma unidade legada sem preparação e um grupo incompleto não podem fabricar início real.
 await db.exec('begin');
 const legacyUnit=(await db.query("select id from production_orders order by unit_sequence limit 1")).rows[0].id;
