@@ -5,6 +5,7 @@
 export function calendarUnitsFromScenario(scenario, orders = []) {
   const itemLabels = new Map(orders.flatMap((order) =>
     (order.items || []).map((item) => [item.id, {
+      code: item.piece_code || "",
       name: item.piece_name || "Peça",
       dimensions: item.piece_dimensions || "",
     }])
@@ -17,6 +18,7 @@ export function calendarUnitsFromScenario(scenario, orders = []) {
       order_id: order.orderId,
       order_item_id: unit.itemId,
       piece_type_id: unit.pieceTypeId,
+      piece_code: itemLabels.get(unit.itemId)?.code || "",
       piece_name: itemLabels.get(unit.itemId)?.name || "Peça",
       piece_dimensions: itemLabels.get(unit.itemId)?.dimensions || "",
       position_code: unit.positionCode,
@@ -39,21 +41,22 @@ export function calendarUnitsFromScenario(scenario, orders = []) {
   }));
 }
 
-/** Preparação e concretagem ocupam; cura e acabamento não ocupam a posição. */
-export function occupiedPositionCodes(units, date) {
-  return new Set(occupyingUnits(units, date).map((unit) => unit.position_code));
-}
-
-function occupyingUnits(units, date) {
-  return units.filter((unit) => unit.position_code &&
-    (unit.planned_cast_date === date ||
-      (unit.preparation_start_date && date >= unit.preparation_start_date && date <= unit.preparation_end_date)));
-}
-
-/** Conta sobreposição de unidades na mesma posição e no mesmo dia. */
-export function positionConflictCount(units, date) {
-  const use = occupyingUnits(units, date);
-  return use.length - new Set(use.map((unit) => unit.position_code)).size;
+/** Agrupa peças por item e etapa; preparação usa dias úteis e cura, dias corridos. */
+export function calendarProductionEvents(units, date, isWorking) {
+  const groups = new Map();
+  const add = (kind, unit) => {
+    const key = [kind, unit.order_id, unit.order_item_id, unit.piece_name, unit.piece_dimensions].join("|");
+    const group = groups.get(key) || { kind, value: unit, quantity: 0 };
+    group.quantity += 1;
+    groups.set(key, group);
+  };
+  for (const unit of units) {
+    if (isWorking && unit.preparation_start_date && date >= unit.preparation_start_date && date <= unit.preparation_end_date) add("preparation", unit);
+    if (unit.planned_cast_date === date) add("casting", unit);
+    if (unit.planned_cure_start_date && date >= unit.planned_cure_start_date && date <= unit.planned_cure_end_date) add("curing", unit);
+    if (unit.planned_finish_date === date) add("finish", unit);
+  }
+  return [...groups.values()];
 }
 
 export function visibleCalendarUnits(scenarioUnits, persistedUnits, startedOrderIds) {

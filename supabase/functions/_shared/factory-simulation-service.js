@@ -6,7 +6,7 @@
  * não são reprogramadas; suas alocações permanecem como capacidade ocupada.
  */
 import { buildCalendarDays } from "./calendar.js";
-import { addDays } from "./planner.js";
+import { addDays, normalizeDate } from "./planner.js";
 import { validateEngineeringParameters } from "./engineering-domain.js";
 import { simulateProject } from "./project-domain.js";
 import { buildDailyProductionSteps } from "./production-phases.js";
@@ -60,69 +60,23 @@ function selectedIds(input) {
   return unique;
 }
 
-async function fixedReservations({ db, organizationId, startedOrderIds, positions, timeZone, today }) {
-  const units = startedOrderIds.length ? checked(await db.from("production_orders")
-    .select("id, order_id, production_minutes_snapshot")
-    .eq("organization_id", organizationId)
-    .in("order_id", startedOrderIds)
-    .in("status", ["planned", "in_progress", "done", "pronta", "scrapped"])
-    .limit(10000), "Não foi possível ler unidades em execução") : [];
-  const unitIds = units.map((unit) => unit.id);
-  const fields = "id, production_order_id, mold_position_id, scheduled_date, occupied_from_at, occupied_until_at, mold_catalog_codes, status";
-  const startedAllocations = unitIds.length ? checked(await db.from("allocations")
-    .select(fields)
-    .eq("organization_id", organizationId)
-    .in("production_order_id", unitIds)
-    .in("status", ["planned", "in_progress", "done"])
-    .limit(10000), "Não foi possível ler posições ocupadas") : [];
-  // Uma concretagem já concluída hoje também consumiu a posição hoje,
-  // mesmo que o pedido tenha saído da fila por entrega.
-  const completedToday = checked(await db.from("allocations")
-    .select(fields)
-    .eq("organization_id", organizationId)
-    .eq("status", "done")
-    .gte("scheduled_date", today)
-    .limit(10000), "Não foi possível ler concretagens concluídas");
-  const completedUnitIds = [...new Set(completedToday
-    .map((allocation) => allocation.production_order_id)
-    .filter((id) => id && !unitIds.includes(id)))];
-  const completedUnits = completedUnitIds.length ? checked(await db.from("production_orders")
-    .select("id, order_id, production_minutes_snapshot")
-    .eq("organization_id", organizationId)
-    .in("id", completedUnitIds)
-    .limit(10000), "Não foi possível ler a carga de concretagens concluídas") : [];
-  const withdrawnCasts = checked(await db.from("withdrawn_unit_form_events")
-    .select("source_allocation_id, mold_position_id, scheduled_date, occupied_from_at, occupied_until_at, mold_catalog_codes, production_minutes_snapshot")
-    .eq("organization_id", organizationId)
-    .eq("casting_completed", true)
-    .gte("scheduled_date", today)
-    .limit(10000), "Não foi possível ler concretagens retiradas do pedido")
-    .map((event) => ({ ...event, id: event.source_allocation_id, status: "done" }));
-  const allocations = [...new Map([...startedAllocations, ...completedToday, ...withdrawnCasts]
-    .map((allocation) => [allocation.id, allocation])).values()];
-  const productionOrderById = new Map([...units, ...completedUnits].map((unit) => [unit.id, unit]));
-  const codeById = new Map(positions.map((position) => [position.id, position.code]));
-  return allocations.map((allocation) => {
-    const positionCode = codeById.get(allocation.mold_position_id);
-    if (!positionCode) throw new FactorySimulationError("Uma alocação existente aponta para posição desconhecida.", 409);
-    const startDate = allocation.occupied_from_at
-      ? localDate(allocation.occupied_from_at, timeZone)
-      : allocation.scheduled_date;
-    // O fim é exclusivo. Uma reserva até 00:00 de terça ocupa só segunda.
-    const endDate = allocation.occupied_until_at
-      ? localDate(new Date(Date.parse(allocation.occupied_until_at) - 1), timeZone)
-      : allocation.scheduled_date;
-    const productionOrder = productionOrderById.get(allocation.production_order_id);
-    return {
-      positionCode, startDate, endDate,
-      status: allocation.status,
-      scheduledDate: allocation.scheduled_date,
-      productionMinutesSnapshot: allocation.production_minutes_snapshot ??
-        productionOrder?.production_minutes_snapshot ?? null,
-      moldCatalogCodes: allocation.mold_catalog_codes,
-      occupiedUntilAt: allocation.occupied_until_at,
-    };
-  });
+async function fixedReservations({ db, organizationId, today }) {
+  // Unidades preservadas consomem minutos independentemente de alocação física.
+  const units = checked(await db.from("production_orders")
+    .select("id, order_id, planned_cast_date, production_minutes_snapshot, status")
+    .eq("organization_id", organizationId).gte("planned_cast_date", today)
+    .in("status", ["planned", "in_progress", "done", "pronta", "scrapped"]).limit(10000),
+    "Não foi possível ler a carga de produção");
+  const withdrawn = checked(await db.from("withdrawn_unit_form_events")
+    .select("source_unit_id, scheduled_date, production_minutes_snapshot")
+    .eq("organization_id", organizationId).eq("casting_completed", true)
+    .gte("scheduled_date", today).limit(10000), "Não foi possível ler concretagens retiradas");
+  const capacityEvents = checked(await db.from("production_capacity_events")
+    .select("source_unit_id, scheduled_date, production_minutes_snapshot")
+    .eq("organization_id", organizationId).gte("scheduled_date", today).limit(10000),
+    "Não foi possível ler a capacidade já consumida");
+  const withdrawnByUnit = new Map([...withdrawn, ...capacityEvents].map((event) => [event.source_unit_id, event]));
+  return { units, withdrawn: [...withdrawnByUnit.values()] };
 }
 
 export async function simulateProductionOrders({ db, organizationId, input = {}, now = new Date() }) {
@@ -138,15 +92,12 @@ export async function simulateProductionOrders({ db, organizationId, input = {},
     throw new FactorySimulationError("A versão do Planejamento não foi inicializada.", 500);
   }
 
-  const [ordersResult, positionsResult, settingsResult, rulesResult, orgResult, formsResult] = await Promise.all([
+  const [ordersResult, settingsResult, rulesResult, orgResult] = await Promise.all([
     db.from("orders")
       .select("id, order_number, status, start_date, requested_due_date, approved_at, created_at, is_active, engineering_parameter_version_id")
       .eq("organization_id", organizationId).eq("is_active", true)
       .in("status", ["orcamento", "aprovado", "em_producao", "atrasado"])
       .limit(1000),
-    db.from("mold_positions")
-      .select("id, code, status, configuration_kind, braco_catalog_code, leito_catalog_code, lateral_catalog_code, form_reset_at")
-      .eq("organization_id", organizationId).order("code", { ascending: true }),
     db.from("calendar_settings")
       .select("default_capacity_minutes, planning_horizon_days")
       .eq("organization_id", organizationId).maybeSingle(),
@@ -154,18 +105,10 @@ export async function simulateProductionOrders({ db, organizationId, input = {},
       .select("weekday, is_working, capacity_minutes")
       .eq("organization_id", organizationId),
     db.from("organizations").select("timezone").eq("id", organizationId).maybeSingle(),
-    db.rpc("factory_installed_form_by_position", { p_org_id: organizationId }),
   ]);
   const allOrders = checked(ordersResult, "Não foi possível ler os pedidos");
   const organization = checked(orgResult, "Não foi possível ler a unidade");
   const timeZone = organization.timezone || "America/Sao_Paulo";
-  const installedForms = new Map(checked(formsResult, "Não foi possível ler as formas montadas")
-    .map((form) => [form.mold_position_id, form.mold_catalog_codes]));
-  const positions = checked(positionsResult, "Não foi possível ler as posições").map((position) => ({
-    ...position,
-    installedMoldCatalogCodes: installedForms.get(position.id) || [],
-    formResetLocalDate: position.form_reset_at ? localDate(position.form_reset_at, timeZone) : null,
-  }));
   const settingsRow = checked(settingsResult, "Não foi possível ler o calendário");
   const settings = Array.isArray(settingsRow) ? { default_capacity_minutes: 480 } : settingsRow;
   const rules = checked(rulesResult, "Não foi possível ler os dias úteis");
@@ -178,7 +121,6 @@ export async function simulateProductionOrders({ db, organizationId, input = {},
   );
   if (!candidateOrders.length && input.allowEmpty !== true) throw new FactorySimulationError("Não há pedidos para simular.");
   if (candidateOrders.length > 30) throw new FactorySimulationError("A fila contém mais de 30 pedidos; reduza o cenário.", 422);
-  if (positions.length !== 4) throw new FactorySimulationError("Cadastre as quatro posições P01–P04 antes de simular.", 409);
 
   const candidateIds = candidateOrders.map((order) => order.id);
   const [unitsResult, startedSchedulesResult] = candidateIds.length ? await Promise.all([
@@ -208,7 +150,12 @@ export async function simulateProductionOrders({ db, organizationId, input = {},
   if (requestedIds.some((id) => startedOrderIds.includes(id))) {
     throw new FactorySimulationError("Pedido com produção iniciada não pode ser reprogramado neste cenário.", 409);
   }
-  const schedulableOrders = candidateOrders.filter((order) => !startedOrderIds.includes(order.id));
+  const schedulableOrders = candidateOrders.filter((order) => !startedOrderIds.includes(order.id)).map((order) =>
+    input.orderId === order.id && input.startDate ? {
+      ...order, start_date: normalizeDate(input.startDate, "início da simulação"),
+      requested_due_date: input.requestedDueDate ? normalizeDate(input.requestedDueDate, "prazo da simulação") : null,
+    } : order
+  );
   if (!schedulableOrders.length && input.allowEmpty !== true) {
     throw new FactorySimulationError("Todos os pedidos da fila já iniciaram produção.", 409);
   }
@@ -268,7 +215,7 @@ export async function simulateProductionOrders({ db, organizationId, input = {},
       .eq("organization_id", organizationId).in("order_id", orderIds)
       .order("occurred_on", { ascending: true }).limit(10000)
       : Promise.resolve({ data: [], error: null }),
-    fixedReservations({ db, organizationId, startedOrderIds, positions, timeZone, today }),
+    fixedReservations({ db, organizationId, today }),
   ]);
   const items = checked(itemsResult, "Não foi possível ler os itens");
   const exceptions = checked(exceptionsResult, "Não foi possível ler as exceções");
@@ -279,26 +226,10 @@ export async function simulateProductionOrders({ db, organizationId, input = {},
     throw new FactorySimulationError("Inclua ao menos um item no orçamento antes de simulá-lo.", 422);
   }
   const pieceIds = [...new Set(items.map((item) => item.piece_type_id))];
-  const [piecesResult, moldsResult, activeChannelMoldsResult] = await Promise.all([
-    pieceIds.length ? db.from("piece_types")
-      .select("id, piece_kind, dimension_x_cm, dimension_y_cm, dimension_z_cm, production_minutes_per_unit, custom_fields")
-      .eq("organization_id", organizationId).in("id", pieceIds)
-      : Promise.resolve({ data: [], error: null }),
-    pieceIds.length ? db.from("piece_type_molds")
-      .select("piece_type_id, role, catalog_code")
-      .eq("organization_id", organizationId).in("piece_type_id", pieceIds)
-      : Promise.resolve({ data: [], error: null }),
-    db.from("molds").select("catalog_code").eq("organization_id", organizationId).eq("mold_type", "CALHA").eq("status", "ativo"),
-  ]);
-  const activeChannelCodes = new Set(checked(activeChannelMoldsResult, "Não foi possível ler formas de calha").map((mold) => mold.catalog_code));
+  const piecesResult = pieceIds.length ? await db.from("piece_types")
+    .select("id, piece_kind, dimension_x_cm, dimension_y_cm, dimension_z_cm, production_minutes_per_unit, custom_fields")
+    .eq("organization_id", organizationId).in("id", pieceIds) : { data: [], error: null };
   const pieceById = new Map(checked(piecesResult, "Não foi possível ler tipos de peça").map((piece) => [piece.id, piece]));
-  const moldsByPiece = new Map();
-  for (const mold of checked(moldsResult, "Não foi possível ler os moldes exigidos")) {
-    if (mold.role === "calha" && !activeChannelCodes.has(mold.catalog_code)) continue;
-    const codes = moldsByPiece.get(mold.piece_type_id) || [];
-    codes.push(mold.catalog_code);
-    moldsByPiece.set(mold.piece_type_id, codes);
-  }
   const itemsByOrder = new Map();
   for (const item of items) {
     const piece = pieceById.get(item.piece_type_id);
@@ -311,7 +242,6 @@ export async function simulateProductionOrders({ db, organizationId, input = {},
       productionMinutesSnapshot: Number(item.production_minutes_snapshot) > 0
         ? Number(item.production_minutes_snapshot)
         : Number(piece.production_minutes_per_unit),
-      requiredMoldCodes: moldsByPiece.get(piece.id) || [],
       dimensionXcm: piece.dimension_x_cm,
       dimensionYcm: piece.dimension_y_cm,
       dimensionZcm: piece.dimension_z_cm,
@@ -331,8 +261,12 @@ export async function simulateProductionOrders({ db, organizationId, input = {},
   const calendarDays = buildCalendarDays({ startDate, endDate, settings, rules, exceptions });
   const scenario = simulateProject({
     calendarDays,
-    positions,
-    existingReservations: reservations,
+    existingReservations: [
+      ...reservations.units.filter((unit) => startedOrderIds.includes(unit.order_id) || unit.status !== "planned")
+        .map((unit) => ({ scheduledDate: unit.planned_cast_date, productionMinutesSnapshot: unit.production_minutes_snapshot, status: "done" })),
+      ...reservations.withdrawn.filter((event) => !reservations.units.some((unit) => unit.id === event.source_unit_id))
+        .map((event) => ({ scheduledDate: event.scheduled_date, productionMinutesSnapshot: event.production_minutes_snapshot, status: "done" })),
+    ],
     earliestSchedulingDate: today,
     orders: schedulableOrders.filter((order) => orderIdsWithItems.has(order.id)).map((order) => ({
       ...order,
