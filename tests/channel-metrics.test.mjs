@@ -43,17 +43,12 @@ function scenario(codes) {
     }] }],
   });
 }
-test("calha sem forma não reserva posições nem inventa prazo", () => {
-  const order = scenario([]).orders[0];
-  assert.equal(order.units.length, 0);
-  assert.equal(order.conflicts.length, 3);
-  assert.ok(order.conflicts.every(conflict => conflict.type === "mold"));
-});
-test("uma forma própria produz sequencialmente e recebe preparação antes da primeira concretagem", () => {
-  const order = scenario(["CALHA_TESTE"]).orders[0];
-  assert.equal(order.units.length, 3);
-  assert.equal(new Set(order.units.map(unit => unit.positionCode)).size, 1);
-  assert.equal(new Set(order.units.map(unit => unit.castDate)).size, 3);
-  assert.equal(order.units[0].preparationDates.length, 5);
-  assert.equal(order.units[1].preparationDates.length, 0);
+test("calha é planejada sem forma própria e compartilha preparação", () => {
+ const order = scenario([]).orders[0];
+ assert.equal(order.units.length, 3);
+ assert.equal(order.conflicts.length, 0);
+ assert.equal(new Set(order.units.map(unit => unit.castDate)).size, 1);
+ assert.equal(order.units[0].preparationDates.length, 5);
+ assert.equal(order.units[1].preparationDates.length, 0);
+ assert.deepEqual(scenario([]),scenario(["CALHA_ANTIGA"]));
 });

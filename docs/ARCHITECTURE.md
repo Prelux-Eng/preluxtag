@@ -1,5 +1,9 @@
 # Arquitetura do PRELUX
 
+> Branch de reestruturação: o cálculo agora usa peças e capacidade em minutos, sem formas ou posições. Regras, análise de Engenharia/Projeto e implantação em [Planejamento por peças](PLANEJAMENTO_POR_PECAS.md). Mudanças ainda não publicadas.
+
+A descrição abaixo registra a arquitetura anterior; as diferenças da branch estão no documento vinculado acima.
+
 O PRELUX é um monólito modular leve: uma PWA estática, sem framework e sem
 login na primeira etapa. A interface tem duas áreas de acesso. Os dados e as
 regras existentes no Supabase são reaproveitados.
