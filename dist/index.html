@@ -132,7 +132,6 @@
       <div class="modal-head"><div><h3 id="calendarSettingsTitle">Semana padrão</h3><p>Defina os dias úteis usados pela programação.</p></div><button class="close-btn" id="closeCalendarSettings" type="button" aria-label="Fechar">×</button></div>
       <form class="day-form" id="calendarSettingsForm">
         <input id="defaultCapacityMinutes" type="hidden" value="480" />
-        <div class="field full" id="castingStartTimeField" hidden><label for="castingStartTime">Início diário da concretagem</label><input class="input" id="castingStartTime" type="time" step="3600" value="08:00" required /><span class="form-help">Usado para gravar os horários exatos das etapas, no fuso da fábrica.</span></div>
         <fieldset class="weekly-rules"><legend>Dias de trabalho</legend><label class="weekday-option"><input type="checkbox" data-weekday="1" checked /> Segunda</label><label class="weekday-option"><input type="checkbox" data-weekday="2" checked /> Terça</label><label class="weekday-option"><input type="checkbox" data-weekday="3" checked /> Quarta</label><label class="weekday-option"><input type="checkbox" data-weekday="4" checked /> Quinta</label><label class="weekday-option"><input type="checkbox" data-weekday="5" checked /> Sexta</label><label class="weekday-option"><input type="checkbox" data-weekday="6" /> Sábado</label><label class="weekday-option"><input type="checkbox" data-weekday="0" /> Domingo</label></fieldset>
         <div class="modal-status" id="calendarSettingsStatus"></div>
         <div class="modal-actions"><button class="btn" id="cancelCalendarSettings" type="button">Cancelar</button><button class="btn primary" id="saveCalendarSettings" type="submit">Salvar configurações</button></div>
@@ -167,6 +166,6 @@
     };
   </script>
   <!-- A composição e a ordem das áreas ficam centralizadas no ponto de entrada. -->
-  <script type="module" src="js/main.js?v=21"></script>
+  <script type="module" src="js/main.js?v=22"></script>
 </body>
 </html>
