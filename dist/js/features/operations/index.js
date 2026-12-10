@@ -1427,7 +1427,9 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       return;
     }
     if (action === "complete-production-step") {
-      if (!confirm("Confirmar a conclusão desta etapa de produção?")) return;
+      if (button.disabled || !confirm("Confirmar a conclusão desta etapa de produção?")) return;
+      // Bloqueia o duplo clique enquanto a conclusão está em andamento.
+      button.disabled = true;
       try {
         const response = await operationsRepository.completeProductionStep({ stepId: id });
         toast(response?.production?.orderStatus === "concluido" ? "Pedido concluído. Etiquetas geradas." : response?.production?.unitStatus === "pronta" ? "Peça pronta." : "Etapa concluída.");
@@ -1436,7 +1438,10 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         if (response?.production?.orderStatus === "concluido") {
           navigate("etiquetas", { detail: { orderId: response.production.orderId, data: state.data } });
         }
-      } catch (error) { showStatus(error.message || "Não foi possível concluir a etapa.", true); }
+      } catch (error) {
+        button.disabled = false;
+        showStatus(error.message || "Não foi possível concluir a etapa.", true);
+      }
       return;
     }
     if (action === "withdraw-unit") {

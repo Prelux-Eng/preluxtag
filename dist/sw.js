@@ -1,5 +1,5 @@
 // Versão do shell do app; avance sempre que mudar HTML, CSS ou JavaScript.
-const CACHE_NAME = "prelux-emissor-etiquetas-v56";
+const CACHE_NAME = "prelux-emissor-etiquetas-v57";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -7,7 +7,7 @@ const APP_SHELL = [
   "./css/operations.css?v=11",
   "./css/prelux-refresh.css?v=8",
   "./css/planning-print.css?v=2",
-  "./js/main.js?v=22",
+  "./js/main.js?v=23",
   "./js/core/api.js",
   "./js/core/navigation.js",
   "./js/domain/mold-compatibility.js",
@@ -28,6 +28,10 @@ const APP_SHELL = [
   "./assets/icone-planejamento-claro.png",
   "./assets/icone-engenharia-claro.png",
   "./assets/icone-etiqueta-claro.png",
+  // Modelos da etiqueta e fundo do PDF: precisam funcionar sem conexão.
+  "./assets/PRE_RASTRE_sem_logo.png",
+  "./assets/logo-prelux-etiqueta.png",
+  "./assets/planning-pdf-background.png",
   "./icons/favicon-32.png",
   "./icons/favicon-64.png",
   "./icons/icon-192.png?v=4",
@@ -75,7 +79,8 @@ self.addEventListener("fetch", (event) => {
           }
           return response;
         })
-        .catch(() => caches.match(request).then((cached) => cached || caches.match("./index.html"))),
+        .catch(() => caches.match(request).then((cached) =>
+          cached || (isNavigation ? caches.match("./index.html") : Response.error()))),
     );
     return;
   }
@@ -88,6 +93,7 @@ self.addEventListener("fetch", (event) => {
           caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
         }
         return response;
-      }).catch(() => caches.match("./index.html"))),
+      // Imagem ou outro recurso offline falha como recurso, não vira HTML.
+      }).catch(() => Response.error())),
   );
 });
