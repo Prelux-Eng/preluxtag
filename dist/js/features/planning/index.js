@@ -948,7 +948,6 @@ export function initializePlanning({ planningRepository, operationsRepository, n
 
   async function openCalendarSettings() {
     $('calendarSettingsModal').hidden = false;
-    $('castingStartTimeField').hidden = true;
     showStatus("calendarSettingsStatus", "Carregando regra semanal…");
     try {
     const result = await planningRepository.getCalendarSettings();
@@ -956,8 +955,6 @@ export function initializePlanning({ planningRepository, operationsRepository, n
       const settings = result.settings || {};
       const rules = new Map((result.rules || []).map((rule) => [Number(rule.weekday), rule]));
       $('defaultCapacityMinutes').value = 480;
-      $('castingStartTimeField').hidden = !result.productionTiming;
-      $('castingStartTime').value = `${String(result.productionTiming?.castingStartHour ?? 8).padStart(2, "0")}:00`;
       document.querySelectorAll("[data-weekday]").forEach((input) => {
         const weekday = Number(input.dataset.weekday);
         const rule = rules.get(weekday);
@@ -983,9 +980,6 @@ export function initializePlanning({ planningRepository, operationsRepository, n
       capacityMinutes: input.checked ? 480 : 0,
     }));
     const payload = { defaultCapacityMinutes, rules };
-    if (!$('castingStartTimeField').hidden) {
-      payload.castingStartHour = Number($('castingStartTime').value.split(":")[0]);
-    }
     const button = $('saveCalendarSettings');
     const oldText = button.textContent;
     button.disabled = true;

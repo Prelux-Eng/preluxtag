@@ -62,6 +62,7 @@ test("moldes de pilar/viga usam X e Z; Y permanece como comprimento", () => {
 function registrationMockDb(positions) {
   const tables = {
     orders: [], calendar_settings: [{ organization_id: "org-1", planning_horizon_days: 10, default_capacity_minutes: 480 }],
+    engineering_parameter_versions: [{ id: "epv-1", organization_id: "org-1", version_number: 1, casting_start_time: "08:00:00" }],
     calendar_working_rules: [], calendar_exceptions: [], mold_positions: positions,
     order_items: [], piece_types: [], piece_type_molds: [], production_orders: [], production_schedules: [], allocations: [],
   };

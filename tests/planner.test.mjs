@@ -235,6 +235,7 @@ test("fila global ordena pedidos por início e depois pela ordem de cadastro", a
       { id: "order-same-date-later", organization_id: "org-1", is_active: true, start_date: "2026-01-05", requested_due_date: null, status: "aprovado", created_at: "2026-01-05T12:00:00Z" },
     ],
     calendar_settings: [{ organization_id: "org-1", planning_horizon_days: 5, default_capacity_minutes: 480 }],
+    engineering_parameter_versions: [{ id: "epv-1", organization_id: "org-1", version_number: 1, casting_start_time: "08:00:00" }],
     mold_positions: ["P01", "P02", "P03", "P04"].map((code) => ({ id: code, organization_id: "org-1", code, status: "disponivel" })),
     order_items: [
       { id: "item-newer", organization_id: "org-1", order_id: "order-newer", piece_type_id: "piece-1", quantity: 5, production_minutes_snapshot: 120, sequence: 1 },
@@ -261,6 +262,7 @@ test("fila usa os moldes do item do pedido e aloca qualquer posição física li
   const db = mockDb({
     orders: [{ id: "order-1", organization_id: "org-1", order_number: "PV-1", client_id: "client-1", is_active: true, start_date: "2026-01-05", requested_due_date: null, status: "aprovado", created_at: "2026-01-01T10:00:00Z" }],
     calendar_settings: [{ organization_id: "org-1", planning_horizon_days: 5, default_capacity_minutes: 480 }],
+    engineering_parameter_versions: [{ id: "epv-1", organization_id: "org-1", version_number: 1, casting_start_time: "08:00:00" }],
     calendar_working_rules: [],
     calendar_exceptions: [],
     mold_positions: [
@@ -314,4 +316,31 @@ test("dimensões nulas, negativas ou não numéricas são recusadas", () => {
   assert.throws(() => calculatePieceMetrics({ x: 0, y: 20, z: 30 }), /Dimensão X/);
   assert.throws(() => calculatePieceMetrics({ x: 10, y: -1, z: 30 }), /Dimensão Y/);
   assert.throws(() => calculatePieceMetrics({ x: 10, y: 20, z: "abc" }), /Dimensão Z/);
+});
+
+test("prévia usa o horário de início da versão de Engenharia do pedido ou, sem vínculo, a atual", async () => {
+  const tables = (order) => ({
+    orders: [{ id: "order-1", organization_id: "org-1", order_number: "PV-1", client_id: "client-1", is_active: true, start_date: "2026-01-05", requested_due_date: null, status: "aprovado", created_at: "2026-01-01T10:00:00Z", ...order }],
+    calendar_settings: [{ organization_id: "org-1", planning_horizon_days: 5, default_capacity_minutes: 480 }],
+    engineering_parameter_versions: [
+      { id: "epv-old", organization_id: "org-1", version_number: 1, casting_start_time: "07:00:00" },
+      { id: "epv-new", organization_id: "org-1", version_number: 2, casting_start_time: "09:30:00" },
+    ],
+    calculation_constants: [{ organization_id: "org-1", constant_key: "casting_start_hour", numeric_value: 8, unit: "h" }],
+    mold_positions: ["P01", "P02", "P03", "P04"].map((code) => ({ id: code, organization_id: "org-1", code, status: "disponivel" })),
+    order_items: [{ id: "item-1", organization_id: "org-1", order_id: "order-1", piece_type_id: "piece-1", quantity: 1, production_minutes_snapshot: 30, sequence: 1 }],
+    piece_types: [{ id: "piece-1", organization_id: "org-1", code: "VIGA", name: "Viga", production_minutes_per_unit: 30, curing_days: 2 }],
+    production_orders: [],
+    production_schedules: [],
+    allocations: [],
+  });
+  const castStart = async (order) => {
+    const result = await buildPlanningQueue({ db: mockDb(tables(order)), organizationId: "org-1", input: { orderId: "order-1" } });
+    const step = result.targetPlan.units[0].steps.find((entry) => entry.stepKind === "concretagem");
+    return new Date(step.plannedStartAt).toISOString();
+  };
+
+  // 2026-01-05 em America/Sao_Paulo (UTC-3); a constante antiga (08:00) é ignorada.
+  assert.equal(await castStart({ engineering_parameter_version_id: "epv-old" }), "2026-01-05T10:00:00.000Z");
+  assert.equal(await castStart({ engineering_parameter_version_id: null }), "2026-01-05T12:30:00.000Z");
 });
