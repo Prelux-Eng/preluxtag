@@ -1,13 +1,11 @@
 // Versão do shell do app; avance sempre que mudar HTML, CSS ou JavaScript.
-const CACHE_NAME = "prelux-emissor-etiquetas-v57";
+const CACHE_NAME = "prelux-emissor-etiquetas-v58";
 const APP_SHELL = [
   "./",
   "./index.html",
-  "./css/app.css?v=6",
-  "./css/operations.css?v=11",
-  "./css/prelux-refresh.css?v=8",
+  "./css/prelux.css?v=1",
   "./css/planning-print.css?v=2",
-  "./js/main.js?v=23",
+  "./js/main.js?v=24",
   "./js/core/api.js",
   "./js/core/navigation.js",
   "./js/domain/mold-compatibility.js",
@@ -62,9 +60,7 @@ self.addEventListener("fetch", (event) => {
   const request = event.request;
   const isNavigation = request.mode === "navigate" || request.destination === "document";
   const isAppCode = request.url.includes("/js/") ||
-    request.url.includes("/css/app.css") ||
-    request.url.includes("/css/operations.css") ||
-    request.url.includes("/css/prelux-refresh.css") ||
+    request.url.includes("/css/prelux.css") ||
     request.url.includes("/sw.js");
 
   // Código e navegação usam a versão do servidor quando há conexão. Se ela

@@ -19,7 +19,7 @@ Esta etapa liga a área **Planejamento** ao motor `simulate-production` e à con
 | `dist/js/repositories/planning-repository.js` | Chama a API de simulação. |
 | `dist/js/features/planning/scenario-calendar.js` | Traduz unidades previstas, minutos e horários de concretagem para o calendário. |
 | `dist/js/features/planning/index.js` | Mantém a seleção de orçamentos e renderiza mês, semana, Gantt, carga diária e resumo. |
-| `dist/index.html`, `dist/css/app.css` | Painel de simulação, legendas e apresentação. |
+| `dist/index.html`, `dist/css/prelux.css` | Painel de simulação, legendas e apresentação. |
 | `dist/sw.js`, `dist/js/main.js` | Atualizam o cache do PWA. |
 
 ## Verificação
