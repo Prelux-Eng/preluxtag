@@ -25,6 +25,7 @@ await db.exec('alter table production_order_steps rename constraint production_o
 await db.exec(fs.readFileSync(root+'/database/021_auto_start_casting.sql','utf8'));
 await db.exec(fs.readFileSync(root+'/database/022_harden_casting_and_production_history.sql','utf8'));
 await db.exec(fs.readFileSync(root+'/database/023_review_fixes_locks_and_revision.sql','utf8'));
+await db.exec(fs.readFileSync(root+'/database/024_harden_step_timing.sql','utf8'));
 await db.query(`insert into organizations(id,name,slug,timezone) values($1,'Teste','teste','America/Sao_Paulo');`,[org]);
 await db.query(`insert into clients(id,organization_id,name) values($1,$2,'Empresa Teste')`,[client,org]);
 await db.query(`insert into engineering_parameter_versions(organization_id,version_number,preparation_workdays,casting_workdays,curing_calendar_days,finishing_workdays,max_castings_per_workday,maximum_order_calendar_days,casting_start_time,concrete_density_kg_m3) values($1,1,5,1,2,1,4,90,'08:00',2500)`,[org]);
@@ -67,6 +68,27 @@ await db.query("update production_order_steps set status='planned' where id=$1",
 await assert.rejects(()=>db.query("update production_order_steps set planned_start_at=planned_start_at+interval '1 hour' where id=$1",[preparationStep]),/início do turno/);
 await db.exec('rollback');
 console.log('PASS: calendário reconstruído sem mudança não incrementa a revisão; etapas validam pelo horário da Engenharia.');
+// 024: as constantes antigas não abrem exceção; cada etapa fica presa ao dia, ao horário e à duração da unidade.
+const rejectsInTransaction=async(setup,sql,params,pattern)=>{
+  await db.exec('begin');
+  try{for(const statement of setup)await db.query(statement,[org]);await assert.rejects(()=>db.query(sql,params),pattern);}
+  finally{await db.exec('rollback');}
+};
+const castingUnit=(await db.query("select production_order_id from production_order_steps where step_kind='concretagem' order by planned_start_at limit 1")).rows[0].production_order_id;
+const unitStep=async kind=>(await db.query('select id from production_order_steps where production_order_id=$1 and step_kind=$2',[castingUnit,kind])).rows[0].id;
+const [castingId,curingId,finishingId]=[await unitStep('concretagem'),await unitStep('cura'),await unitStep('acabamento')];
+const moveStep=interval=>`update production_order_steps set planned_start_at=planned_start_at+interval '${interval}',planned_end_at=planned_end_at+interval '${interval}' where id=$1`;
+// Antes aceitas em qualquer dia e horário porque 120 min coincidia com casting_duration_minutes.
+await rejectsInTransaction([],moveStep('-1 hour'),[castingId],/início do turno do dia previsto/);
+await rejectsInTransaction([],moveStep('7 days'),[castingId],/início do turno do dia previsto/);
+await rejectsInTransaction([],"update production_order_steps set duration_minutes=480,planned_end_at=planned_start_at+interval '480 minutes' where id=$1",[castingId],/minutos registrados na unidade/);
+// Antes aceita a qualquer momento porque 47 h coincidia com curing_duration_hours.
+await rejectsInTransaction(["insert into calculation_constants(organization_id,constant_key,numeric_value,unit) values($1,'curing_duration_hours',47,'h')"],
+  "update production_order_steps set planned_start_at=planned_start_at+interval '3 hours',duration_minutes=2820,planned_end_at=planned_start_at+interval '3 hours'+interval '2820 minutes' where id=$1",[curingId],/dias corridos registrados/);
+await rejectsInTransaction([],moveStep('3 hours'),[curingId],/assim que a concretagem terminar/);
+// Acabamento em turno útil, mas fora do dia previsto da unidade.
+await rejectsInTransaction([],moveStep('7 days'),[finishingId],/dia previsto para a unidade/);
+console.log('PASS: concretagem, cura e acabamento só aceitam o dia, o horário e a duração da unidade, mesmo com as constantes antigas.');
 // Uma unidade legada sem preparação e um grupo incompleto não podem fabricar início real.
 await db.exec('begin');
 const legacyUnit=(await db.query("select id from production_orders order by unit_sequence limit 1")).rows[0].id;
