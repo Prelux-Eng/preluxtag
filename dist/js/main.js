@@ -5,6 +5,7 @@
  * cada área da aplicação. Os imports declaram as dependências sem variáveis
  * globais compartilhadas entre telas.
  */
+import { initializeTheme } from "./core/theme.js";
 import { initializeNavigation } from "./core/navigation.js";
 import { initializeLabels } from "./features/labels/index.js";
 import { initializePlanning } from "./features/planning/index.js";
@@ -13,6 +14,8 @@ import { listPieceMoldOptions } from "./domain/mold-compatibility.js";
 import { operationsRepository } from "./repositories/operations-repository.js";
 import { planningRepository } from "./repositories/planning-repository.js";
 
+// O tema vem antes de tudo: o botão do topo e os desenhos 3D dependem dele.
+initializeTheme();
 const navigation = initializeNavigation();
 
 initializeLabels({ operationsRepository });
@@ -34,6 +37,6 @@ navigation.open("pedidos");
 // O service worker é registrado em um só lugar para controlar a atualização PWA.
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js?v=52").catch(() => {});
+    navigator.serviceWorker.register("./sw.js?v=53").catch(() => {});
   });
 }
