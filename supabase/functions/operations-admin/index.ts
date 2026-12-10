@@ -217,7 +217,7 @@ async function readOperationsData(db: any, organizationId: string) {
       .eq("organization_id", organizationId).order("planned_start_at").limit(10000),
     db.from("calculation_constants").select("constant_key, numeric_value, unit")
       .eq("organization_id", organizationId).order("constant_key"),
-    db.from("production_orders").select("id, order_id, order_item_id, unit_sequence, status")
+    db.from("production_orders").select("id, order_id, order_item_id, unit_sequence, status, preparation_group_key")
       .eq("organization_id", organizationId).limit(20000),
     db.from("production_labels").select("production_order_id, order_id, label_code, order_number, piece_code, piece_name, client_name, observations, version_number, generated_at")
       .eq("organization_id", organizationId).order("generated_at", { ascending: false }).limit(20000),
