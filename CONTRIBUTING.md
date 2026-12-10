@@ -11,3 +11,7 @@
 
 O comando de teste existente é `npm test`; ele cobre o planejador isolado. A reorganização do front-end não instala dependências nem altera o schema do Supabase.
 
+
+## Autoria das contribuições assistidas
+
+As contribuições realizadas com Codex devem usar `Prelux-Eng <engenharia@preluxpremoldados.com.br>` como autor e committer. As realizadas com Claude devem usar `fabiosegundo-wq <236710315+fabiosegundo-wq@users.noreply.github.com>`. Não adicionar os agentes como coautores. Preservar a autoria das demais contribuições.
