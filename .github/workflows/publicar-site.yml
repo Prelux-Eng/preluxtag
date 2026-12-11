@@ -1,0 +1,49 @@
+# Publica a pasta dist/ no GitHub Pages (sistema.preluxpremoldados.com.br).
+# Roda a cada envio para a main que mude o site ou este arquivo, e também
+# pela aba Actions ("Run workflow"). Só publica se os testes passarem.
+name: Publicar site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "dist/**"
+      - ".github/workflows/publicar-site.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Uma publicação por vez: a que está em andamento termina antes da próxima.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  testar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      # O PGlite é usado pelo teste do banco (scripts/test-production-db.mjs).
+      - run: npm install --no-audit --no-fund
+      - run: npm test
+
+  publicar:
+    needs: testar
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+      - id: deploy
+        uses: actions/deploy-pages@v5
