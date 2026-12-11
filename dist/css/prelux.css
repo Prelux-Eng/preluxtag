@@ -1360,6 +1360,16 @@ main { min-width: 0; }
   .table-wrap:has(td:last-child .row-actions) th:last-child:not([colspan]) { background: var(--surface-2); }
   .table-wrap:has(td:last-child .row-actions) tbody tr:hover > td:last-child:not([colspan]) { background: var(--row-hover); }
   .table-wrap:has(td:last-child .row-actions) td:last-child .row-actions { flex-direction: column; align-items: stretch; }
+  /* Botões e selos quebram linha aqui: sem isso o rótulo mais longo ("Concluir
+   * concretagem") deixava a coluna presa com mais da metade da tela. */
+  .table-wrap:has(td:last-child .row-actions) td:last-child:not([colspan]) { padding-inline: 10px; }
+  .table-wrap:has(td:last-child .row-actions) td:last-child .row-actions :is(.btn, .icon-btn, .ops-badge) {
+    justify-content: center;
+    padding-block: 5px;
+    line-height: 1.25;
+    text-align: center;
+    white-space: normal;
+  }
   /* O calendário mensal mantém as sete colunas e rola na horizontal. */
   .calendar-month-view { overflow-x: auto; overscroll-behavior-inline: contain; }
   .calendar-month-view .calendar-grid { width: 760px; min-width: 760px; }
