@@ -42,7 +42,7 @@ function disposeObject(object) {
   if (!object) return;
   object.geometry?.dispose();
   const materials = Array.isArray(object.material) ? object.material : [object.material];
-  materials.forEach((material) => material?.dispose());
+  materials.forEach((material) => (material?.bumpMap?.dispose(), material?.dispose()));
 }
 
 function disposeViewer(viewer) {
@@ -100,11 +100,15 @@ function createViewer(slot, stage, { THREE, OrbitControls }) {
   const canvas = renderer.domElement;
   canvas.setAttribute("aria-hidden", "true");
 
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
   const scene = new THREE.Scene();
   scene.add(new THREE.HemisphereLight(0xffffff, 0x8a96a3, 1.6));
   const sun = new THREE.DirectionalLight(0xffffff, 2.2);
   sun.position.set(60, 120, 80);
   scene.add(sun);
+  const fill = new THREE.DirectionalLight(0xdceaff, 1.2);
+  fill.position.set(-80, 40, -60);
+  scene.add(fill);
 
   const camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 5000);
   const controls = new OrbitControls(camera, canvas);
@@ -138,9 +142,9 @@ function createViewer(slot, stage, { THREE, OrbitControls }) {
     return Math.max(fitV, fitH) * 1.05;
   };
 
-  viewer.resetView = () => {
+  viewer.resetView = (direction = VIEW_DIR) => {
     const distance = viewer.fitDistance();
-    const dir = new THREE.Vector3(...VIEW_DIR).normalize();
+    const dir = new THREE.Vector3(...direction).normalize();
     controls.target.set(0, 0, 0);
     camera.position.copy(dir.multiplyScalar(distance));
     controls.minDistance = viewer.radius * 1.2;
@@ -180,13 +184,13 @@ function createViewer(slot, stage, { THREE, OrbitControls }) {
       }
     });
     const shape = new THREE.Shape();
-    section.outline.forEach(([u, v], index) => (index ? shape.lineTo(u, v) : shape.moveTo(u, v)));
+    (section.sideOutline || section.outline).forEach(([u, v], index) => (index ? shape.lineTo(u, v) : shape.moveTo(u, v)));
     shape.closePath();
     const geometry = new THREE.ExtrudeGeometry(shape, {
-      depth: section.length, bevelEnabled: false, curveSegments: 4, steps: 1,
+      depth: section.sideOutline ? section.width : section.length, bevelEnabled: false, curveSegments: 4, steps: 1,
     });
     geometry.center();
-    geometry.rotateY(Math.PI / 2); // comprimento ao longo de X
+    if (!section.sideOutline) geometry.rotateY(Math.PI / 2); // comprimento ao longo de X
     const scale = SIZE / Math.max(section.length, section.width, section.height, 1);
     geometry.scale(scale, scale, scale);
     geometry.computeBoundingSphere();
@@ -194,9 +198,21 @@ function createViewer(slot, stage, { THREE, OrbitControls }) {
     viewer.radius = geometry.boundingSphere.radius;
     viewer.floorY = geometry.boundingBox.min.y - 0.5;
 
+    const pixels = new Uint8Array(128 * 128 * 4);
+    let seed = 1729;
+    for (let i = 0; i < pixels.length; i += 4) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      pixels[i] = pixels[i+1] = pixels[i+2] = 160 + seed % 70;
+      pixels[i+3] = 255;
+    }
+    const relief = new THREE.DataTexture(pixels, 128, 128);
+    relief.wrapS = relief.wrapT = THREE.RepeatWrapping;
+    relief.repeat.set(0.12, 0.12);
+    relief.magFilter = THREE.LinearFilter;
+    relief.needsUpdate = true;
     viewer.mesh = new THREE.Mesh(
       geometry,
-      new THREE.MeshStandardMaterial({ color: viewer.theme.concrete, roughness: 0.85, metalness: 0 }),
+      new THREE.MeshStandardMaterial({ color: viewer.theme.concrete, roughness: 0.93, metalness: 0, bumpMap: relief, bumpScale: 0.08 }),
     );
     viewer.edges = new THREE.LineSegments(
       new THREE.EdgesGeometry(geometry, 20),
@@ -214,7 +230,7 @@ function createViewer(slot, stage, { THREE, OrbitControls }) {
 }
 
 function buildMarkup(slot) {
-  slot.innerHTML = `<div class="piece3d"><div class="piece3d-stage" role="img"></div><p class="piece3d-caption"></p><p class="piece3d-note"></p><div class="piece3d-actions"><button class="icon-btn" type="button" data-piece3d-reset>Centralizar vista</button></div></div>`;
+  slot.innerHTML = `<div class="piece3d"><div class="piece3d-stage" role="img"></div><p class="piece3d-caption"></p><p class="piece3d-note"></p><div class="piece3d-actions"><button class="icon-btn" type="button" data-piece3d-reset>Perspectiva</button><button class="icon-btn" type="button" data-view="top">Superior</button><button class="icon-btn" type="button" data-view="side">Lateral</button><button class="icon-btn" type="button" data-view="section">Se??o</button></div></div>`;
   const root = slot.querySelector(".piece3d");
   return {
     root,
@@ -231,7 +247,8 @@ function updateNote(state) {
   const parts = [];
   if (viewer) parts.push("Arraste para girar · role ou use dois dedos para aproximar.");
   else if (failed) parts.push("Vista isométrica: o 3D não está disponível neste aparelho.");
-  if (section.approximate) parts.push("Seção especial: o desenho usa o contorno externo; a área de concreto vem do projeto.");
+  if (section.sideOutline) parts.push("Bra\u00e7o ilustrativo: apoio e perfil de altura vari\u00e1vel aproximados. Confirmar geometria no projeto PRELUX; n\u00e3o usar para fabrica\u00e7\u00e3o.");
+  else if (section.approximate) parts.push("Seção especial: o desenho usa o contorno externo; a área de concreto vem do projeto.");
   if (!viewer && failed && state.poster?.querySelector("[data-shortened]")) {
     parts.push("Comprimento encurtado no desenho; as cotas mostram o valor real.");
   }
@@ -286,6 +303,9 @@ export function showPiecePreview(slot, piece, { label = "" } = {}) {
   state.stage.setAttribute("aria-label", title);
   state.caption.textContent = dims;
   state.reset.onclick = () => state.viewer?.resetView();
+  state.actions.querySelectorAll('[data-view]').forEach(button => {
+    button.onclick = () => state.viewer?.resetView({top:[0,1,0.001],side:[0,0,1],section:[1,0,0]}[button.dataset.view]);
+  });
 
   if (state.viewer) {
     state.viewer.setSection(section);

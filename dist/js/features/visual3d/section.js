@@ -9,7 +9,7 @@
  * avisa que é aproximado.
  */
 
-const ARC_STEPS = 24;
+const ARC_STEPS = 128;
 
 function positive(value) {
   const number = Number(value);
@@ -119,6 +119,11 @@ export function pieceSection(piece = {}) {
   const y = positive(piece.dimension_y_cm ?? piece.dimensionYcm ?? piece.y);
   const z = positive(piece.dimension_z_cm ?? piece.dimensionZcm ?? piece.z);
   if (!x || !y || !z) return null;
+  if (kind === "braco") {
+    // Illustrative roof arm, not a manufacturing profile. Catalog X/Y/Z remain unchanged.
+    const sideOutline = [[0,0],[y*0.16,0],[y,z*0.64],[y,z],[y*0.16,z*0.72],[0,z*0.72]];
+    return { kind, outline: rectangle(x,z), sideOutline, length:y, width:x, height:z, approximate:true };
+  }
   return { kind: kind || "peca", outline: rectangle(x, z), length: y, width: x, height: z, approximate: false };
 }
 

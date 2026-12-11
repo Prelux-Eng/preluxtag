@@ -79,7 +79,10 @@ export function sectionIsoSvg(section, { title = "", className = "piece3d-iso" }
   // a 6× a maior medida da seção e o texto das cotas mostra o valor real.
   const sectionSize = Math.max(section.width, section.height);
   const drawnLength = Math.min(section.length, sectionSize * 6);
-  const faces = prismFaces(section.outline, drawnLength);
+  const faces = section.sideOutline
+    ? prismFaces(section.sideOutline.map(([u,v]) => [u * drawnLength / section.length,v]), section.width)
+      .map(face => ({...face, points: face.points.map(([x,y,z]) => [y,x,z]), normal:[face.normal[1],face.normal[0],face.normal[2]]}))
+    : prismFaces(section.outline, drawnLength);
   const all = faces.flatMap((face) => face.points.map(isoPoint));
   const stroke = Math.max(section.width, section.height, drawnLength) / 260;
   const polygons = faces.map((face) => `<polygon points="${polygonPoints(face.points)}" fill="${shade(face.normal)}" />`).join("");

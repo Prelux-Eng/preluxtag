@@ -1412,7 +1412,7 @@ main { min-width: 0; }
   font-size: var(--text-md);
   text-align: center;
 }
-.piece3d-actions { display: flex; gap: 8px; }
+.piece3d-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .piece3d-actions[hidden] { display: none; }
 .piece3d-modal { z-index: 35; }
 .piece3d-modal .modal-card { width: min(920px, 100%); }

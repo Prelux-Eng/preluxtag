@@ -57,7 +57,7 @@ for (const kind of ["pilar", "viga", "braco"]) {
       assert.equal(section.height, 40);
       assert.equal(section.length, 200);
       assert.equal(polygonArea(section.outline), 30 * 40);
-      assert.equal(section.approximate, false);
+      assert.equal(section.approximate, kind === "braco");
     }
   });
 }
@@ -160,4 +160,13 @@ test("boxFaces devolve topo, direita e esquerda da caixa", () => {
   assert.equal(faces.right.length, 4);
   assert.equal(faces.left.length, 4);
   assert.deepEqual(faces.top[0], [0, 0, 3]);
+});
+
+test('arm illustration preserves envelope and has a sloping profile', () => {
+ const s=pieceSection({kind:'braco',x:25,y:300,z:52});
+ assert.equal(s.approximate,true);
+ assert.equal(Math.max(...s.sideOutline.map(p=>p[0])),300);
+ assert.equal(Math.max(...s.sideOutline.map(p=>p[1])),52);
+ assert.ok(polygonArea(s.sideOutline)<300*52);
+ assert.ok(sectionIsoSvg(s).includes('<polygon'));
 });
