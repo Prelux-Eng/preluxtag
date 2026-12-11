@@ -230,7 +230,7 @@ function createViewer(slot, stage, { THREE, OrbitControls }) {
 }
 
 function buildMarkup(slot) {
-  slot.innerHTML = `<div class="piece3d"><div class="piece3d-stage" role="img"></div><p class="piece3d-caption"></p><p class="piece3d-note"></p><div class="piece3d-actions"><button class="icon-btn" type="button" data-piece3d-reset>Perspectiva</button><button class="icon-btn" type="button" data-view="top">Superior</button><button class="icon-btn" type="button" data-view="side">Lateral</button><button class="icon-btn" type="button" data-view="section">Se??o</button></div></div>`;
+  slot.innerHTML = `<div class="piece3d"><div class="piece3d-stage" role="img"></div><p class="piece3d-caption"></p><p class="piece3d-note"></p><div class="piece3d-actions"><button class="icon-btn" type="button" data-piece3d-reset>Perspectiva</button><button class="icon-btn" type="button" data-view="top">Superior</button><button class="icon-btn" type="button" data-view="side">Lateral</button><button class="icon-btn" type="button" data-view="section">Seção</button></div></div>`;
   const root = slot.querySelector(".piece3d");
   return {
     root,
