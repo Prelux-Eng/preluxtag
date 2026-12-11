@@ -7,9 +7,24 @@
  * - calha: perfil de channel-metrics.js, comprimento lengthCm.
  * Seção especial não tem contorno no cadastro: desenha o envelope externo e
  * avisa que é aproximado.
+ *
+ * O braço sai de uma forma fixa (BRAÇO 25×35, 25×52, 30×60): a seção X × Z é
+ * constante, como no cálculo de peso do cadastro. O desenho usa o perfil
+ * lateral (comprimento × altura) com as pontas cortadas no prumo e os furos da
+ * chapa de cumeeira, como no pórtico convencional da especificação ORSE/CEHOP
+ * ES00065. Ângulo e furos são ilustrativos até haver o desenho da PRELUX.
  */
 
 const ARC_STEPS = 128;
+
+/** Inclinação ilustrativa do telhado usada no corte de prumo das pontas do braço. */
+export const ARM_PLUMB_CUT_DEG = 15;
+
+// Chanfro visual das arestas (cantos chanfrados das formas), em cm.
+function edgeChamfer(width, height) {
+  const smaller = Math.min(width, height);
+  return Math.min(Math.max(smaller * 0.06, 0.5), 2, smaller / 4);
+}
 
 function positive(value) {
   const number = Number(value);
@@ -105,9 +120,24 @@ function channelSection(geometry) {
   return { outline, length, width: outerTop, height: outerHeight, approximate: false };
 }
 
+// Braço: perfil lateral em paralelogramo (área Y × Z, igual ao volume do
+// cadastro) e dois furos de parafuso perto da ponta alta, a meia altura.
+function armSection(x, y, z) {
+  const shift = z * Math.tan((ARM_PLUMB_CUT_DEG * Math.PI) / 180);
+  const sideOutline = [[0, 0], [y, 0], [y + shift, z], [shift, z]];
+  const holes = y >= 80 && z >= 20
+    ? [10, 25].map((edge) => ({ u: y + shift / 2 - edge, v: z / 2, r: 1.1 }))
+    : [];
+  return {
+    kind: "braco", outline: rectangle(x, z), sideOutline, holes,
+    length: y, width: x, height: z, approximate: true, chamfer: edgeChamfer(x, z),
+  };
+}
+
 /**
  * Converte uma peça (registro do banco ou valores do formulário) em
- * { kind, outline, length, width, height, approximate } ou null se faltar medida.
+ * { kind, outline, length, width, height, approximate, chamfer } ou null se
+ * faltar medida. O braço traz também sideOutline e holes.
  */
 export function pieceSection(piece = {}) {
   const kind = String(piece.piece_kind ?? piece.pieceKind ?? piece.kind ?? "").toLowerCase();
@@ -119,12 +149,11 @@ export function pieceSection(piece = {}) {
   const y = positive(piece.dimension_y_cm ?? piece.dimensionYcm ?? piece.y);
   const z = positive(piece.dimension_z_cm ?? piece.dimensionZcm ?? piece.z);
   if (!x || !y || !z) return null;
-  if (kind === "braco") {
-    // Illustrative roof arm, not a manufacturing profile. Catalog X/Y/Z remain unchanged.
-    const sideOutline = [[0,0],[y*0.16,0],[y,z*0.64],[y,z],[y*0.16,z*0.72],[0,z*0.72]];
-    return { kind, outline: rectangle(x,z), sideOutline, length:y, width:x, height:z, approximate:true };
-  }
-  return { kind: kind || "peca", outline: rectangle(x, z), length: y, width: x, height: z, approximate: false };
+  if (kind === "braco") return armSection(x, y, z);
+  return {
+    kind: kind || "peca", outline: rectangle(x, z), length: y, width: x, height: z,
+    approximate: false, chamfer: edgeChamfer(x, z),
+  };
 }
 
 /** Texto das cotas que acompanha o desenho, na linguagem do cadastro. */

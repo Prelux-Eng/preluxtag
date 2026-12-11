@@ -1,12 +1,32 @@
 /* Prévia 3D da peça (three.js carregado sob demanda) com alternativa em SVG.
  * O renderizador só desenha quando algo muda: não há laço de animação.
+ *
+ * A peça aparece como sai da forma, em concreto com manchas e poros, sombra
+ * suave no piso, quadriculado em centímetros reais e cotas das três medidas.
+ * As cotas ficam sempre no lado que a câmera vê.
  */
-import { pieceSection, sectionDimensionText } from "./section.js";
+import { pieceSection, sectionDimensionText, ARM_PLUMB_CUT_DEG } from "./section.js";
 import { sectionIsoSvg, escapeXml } from "./iso-svg.js";
+import {
+  chamferPolygon, concreteTexture, dimensionGap, dimensionLayout, dimensionModes, fitView, gridCellCm,
+  gridSegments, profileCorners, sameDimensionModes,
+} from "./scene-math.js";
 
-const SIZE = 100; // maior dimensão da peça, em unidades da cena
-const FOV = 35;
-const VIEW_DIR = [1, 0.75, 1.25];
+const SIZE = 100; // maior medida da peça, em unidades da cena
+const FOV_PERSPECTIVE = 32;
+const FOV_AXIS = 12; // vistas técnicas quase sem perspectiva
+const VIEWS = {
+  perspective: { direction: [0.85, 0.95, 1.4], fov: FOV_PERSPECTIVE },
+  top: { direction: [0, 1, 0.0001], fov: FOV_AXIS },
+  side: { direction: [0, 0, 1], fov: FOV_AXIS },
+  section: { direction: [1, 0, 0], fov: FOV_AXIS },
+};
+const VIEW_BUTTONS = [["perspective", "Perspectiva"], ["top", "Superior"], ["side", "Lateral"], ["section", "Seção"]];
+const SUN_DIRECTION = [0.32, 1, 0.38]; // sol alto: a sombra fica perto da peça
+const TEXTURE_TILE_CM = 80; // um ladrilho da textura cobre 80 cm de peça
+const EDGE_OPACITY = 0.55;
+// Vista de cima, a sombra vira uma faixa ao lado da peça: ela some aos poucos.
+const SHADOW_FADE = { from: 0.86, to: 0.97 };
 
 let threePromise = null;
 function loadThree() {
@@ -24,6 +44,7 @@ function loadThree() {
 const states = new WeakMap(); // slot -> estado do slot
 const liveViewers = new Set();
 let themeListening = false;
+let concretePixels = null; // pixels do concreto, gerados uma vez por página
 
 function cssVar(element, name, fallback) {
   const value = getComputedStyle(element).getPropertyValue(name).trim();
@@ -31,18 +52,129 @@ function cssVar(element, name, fallback) {
 }
 
 function readTheme(slot) {
+  const shadow = Number.parseFloat(cssVar(slot, "--piece3d-shadow", "0.2"));
   return {
     concrete: cssVar(slot, "--piece3d-concrete", "#b9c0c7"),
     edge: cssVar(slot, "--piece3d-edge", "#3f566a"),
     grid: cssVar(slot, "--piece3d-grid", "#c3cdd6"),
+    dim: cssVar(slot, "--piece3d-dim", "#1d64a3"),
+    shadow: Number.isFinite(shadow) ? shadow : 0.2,
   };
 }
 
+function formatCm(value) {
+  return `${String(Math.round(value * 10) / 10).replace(".", ",")} cm`;
+}
+
+function maxMeasure(section) {
+  return Math.max(section.length, section.width, section.height);
+}
+
+// Descarta geometria e material. As texturas do concreto ficam: são do
+// visualizador e saem com ele (disposeViewer), não a cada peça.
 function disposeObject(object) {
   if (!object) return;
   object.geometry?.dispose();
   const materials = Array.isArray(object.material) ? object.material : [object.material];
-  materials.forEach((material) => (material?.bumpMap?.dispose(), material?.dispose()));
+  materials.forEach((material) => material?.dispose());
+}
+
+// Cada visualizador tem as suas texturas, sobre os mesmos pixels: o three.js
+// prende a textura ao renderizador que a enviou e só a solta no dispose dela.
+function concreteMapsFor(THREE) {
+  if (!concretePixels) {
+    const { size, tone, relief } = concreteTexture(512, 1729);
+    const rgba = (values) => {
+      const data = new Uint8Array(size * size * 4);
+      values.forEach((value, index) => {
+        data[index * 4] = value;
+        data[index * 4 + 1] = value;
+        data[index * 4 + 2] = value;
+        data[index * 4 + 3] = 255;
+      });
+      return data;
+    };
+    concretePixels = { size, tone: rgba(tone), relief: rgba(relief) };
+  }
+  const { size } = concretePixels;
+  const make = (data, colorSpace) => {
+    const texture = new THREE.DataTexture(data, size, size);
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.wrapT = THREE.RepeatWrapping;
+    texture.repeat.set(1 / TEXTURE_TILE_CM, 1 / TEXTURE_TILE_CM);
+    texture.magFilter = THREE.LinearFilter;
+    texture.minFilter = THREE.LinearMipmapLinearFilter;
+    texture.generateMipmaps = true;
+    texture.anisotropy = 4;
+    if (colorSpace) texture.colorSpace = colorSpace;
+    texture.needsUpdate = true;
+    return texture;
+  };
+  return { tone: make(concretePixels.tone, THREE.SRGBColorSpace), relief: make(concretePixels.relief) };
+}
+
+function makeShape(THREE, points, holes = []) {
+  const shape = new THREE.Shape();
+  points.forEach(([u, v], index) => (index ? shape.lineTo(u, v) : shape.moveTo(u, v)));
+  shape.closePath();
+  holes.forEach(({ u, v, r }) => {
+    const hole = new THREE.Path();
+    hole.absarc(u, v, r, 0, Math.PI * 2, true);
+    shape.holes.push(hole);
+  });
+  return shape;
+}
+
+/**
+ * Sólido com chanfro, arestas do contorno ideal e cantos do perfil lateral,
+ * já centrados e na escala da cena (x = comprimento, y = altura, z = largura).
+ * As UVs ficam em cm, para a textura ter o mesmo tamanho em qualquer peça.
+ */
+function pieceGeometry(THREE, section) {
+  const side = Boolean(section.sideOutline);
+  const profile = side ? section.sideOutline : section.outline;
+  const holes = side ? section.holes || [] : [];
+  const depth = side ? section.width : section.length;
+  const chamfer = section.chamfer > 0 ? section.chamfer : 0;
+  // Furo pequeno com chanfro grande vira escareado: o braço usa chanfro menor.
+  const bevel = holes.length ? Math.min(chamfer, 0.5) : chamfer;
+
+  const solid = new THREE.ExtrudeGeometry(makeShape(THREE, chamfer ? chamferPolygon(profile, chamfer) : profile, holes), {
+    depth: Math.max(depth - 2 * bevel, 0.01),
+    steps: 1,
+    curveSegments: 24,
+    bevelEnabled: bevel > 0,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelOffset: -bevel,
+    bevelSegments: 1,
+  });
+  if (bevel > 0) solid.translate(0, 0, bevel);
+  const ideal = new THREE.ExtrudeGeometry(makeShape(THREE, profile, holes), {
+    depth, steps: 1, curveSegments: 24, bevelEnabled: false,
+  });
+
+  ideal.computeBoundingBox();
+  const center = ideal.boundingBox.getCenter(new THREE.Vector3());
+  const scale = SIZE / Math.max(section.length, section.width, section.height, 1);
+  [solid, ideal].forEach((geometry) => {
+    geometry.translate(-center.x, -center.y, -center.z);
+    if (!side) geometry.rotateY(Math.PI / 2); // comprimento ao longo de x
+    geometry.scale(scale, scale, scale);
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+  });
+
+  const box = ideal.boundingBox.clone();
+  const corners = side
+    ? profileCorners(profile.map(([u, v]) => [(u - center.x) * scale, (v - center.y) * scale]))
+    : {
+      bl: [box.min.x, box.min.y], br: [box.max.x, box.min.y],
+      tl: [box.min.x, box.max.y], tr: [box.max.x, box.max.y],
+    };
+  const edges = new THREE.EdgesGeometry(ideal, 20);
+  ideal.dispose();
+  return { solid, edges, box, corners, halfWidth: (box.max.z - box.min.z) / 2, scale };
 }
 
 function disposeViewer(viewer) {
@@ -50,17 +182,23 @@ function disposeViewer(viewer) {
   viewer.disposed = true;
   liveViewers.delete(viewer);
   viewer.resizeObserver.disconnect();
-  viewer.controls.removeEventListener("change", viewer.render);
+  viewer.controls.removeEventListener("change", viewer.onChange);
+  viewer.controls.removeEventListener("start", viewer.onStart);
   viewer.controls.dispose();
-  [viewer.mesh, viewer.edges, viewer.grid].forEach((object) => {
+  [viewer.mesh, viewer.edges, viewer.grid, viewer.floor, ...viewer.dims.map((dim) => dim.line)].forEach((object) => {
     if (object) {
       viewer.scene.remove(object);
       disposeObject(object);
     }
   });
+  // Antes do renderizador: o dispose da textura apaga a cópia dela na placa de vídeo.
+  viewer.maps.tone.dispose();
+  viewer.maps.relief.dispose();
+  viewer.sun.shadow.map?.dispose();
   viewer.renderer.dispose();
   viewer.renderer.forceContextLoss();
   viewer.canvas.remove();
+  viewer.labelLayer.remove();
 }
 
 function disposeDetached() {
@@ -97,60 +235,173 @@ function createViewer(slot, stage, { THREE, OrbitControls }) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setClearColor(0x000000, 0);
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   const canvas = renderer.domElement;
   canvas.setAttribute("aria-hidden", "true");
 
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  // Rótulos das cotas em HTML por cima do canvas; o texto completo está na legenda.
+  const labelLayer = document.createElement("div");
+  labelLayer.className = "piece3d-labels";
+  labelLayer.setAttribute("aria-hidden", "true");
+  const labels = new Map(["length", "height", "width"].map((key) => {
+    const label = document.createElement("span");
+    label.className = "piece3d-dim";
+    label.hidden = true;
+    labelLayer.appendChild(label);
+    return [key, label];
+  }));
+
   const scene = new THREE.Scene();
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x8a96a3, 1.6));
-  const sun = new THREE.DirectionalLight(0xffffff, 2.2);
-  sun.position.set(60, 120, 80);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0xb3bcc6, 1.55));
+  // Luz refletida pelo piso: as faces de baixo não ficam pretas.
+  const bounce = new THREE.DirectionalLight(0xe8edf2, 0.5);
+  bounce.position.set(30, -100, 80);
+  scene.add(bounce);
+  const sun = new THREE.DirectionalLight(0xffffff, 2.3);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.radius = 4;
+  sun.shadow.bias = -0.0004;
   scene.add(sun);
-  const fill = new THREE.DirectionalLight(0xdceaff, 1.2);
+  const fill = new THREE.DirectionalLight(0xdceaff, 1.0);
   fill.position.set(-80, 40, -60);
   scene.add(fill);
 
-  const camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 5000);
+  const camera = new THREE.PerspectiveCamera(FOV_PERSPECTIVE, 1, 0.1, 5000);
   const controls = new OrbitControls(camera, canvas);
   controls.enablePan = false;
   controls.enableDamping = false;
+  controls.maxPolarAngle = Math.PI / 2; // não passa para baixo do piso
 
   const viewer = {
-    slot, stage, THREE, renderer, canvas, scene, camera, controls,
-    mesh: null, edges: null, grid: null, radius: SIZE, disposed: false, theme: readTheme(slot),
+    slot, stage, THREE, renderer, canvas, labelLayer, labels, scene, camera, controls, sun,
+    maps: concreteMapsFor(THREE), view: null,
+    mesh: null, edges: null, grid: null, floor: null, dims: [], dimModes: null, showDims: true,
+    section: null, corners: null, halfWidth: 0, box: null, scale: 1, floorY: -SIZE / 2,
+    radius: SIZE, width: 0, height: 0, disposed: false, theme: readTheme(slot), onUserMove: null,
+  };
+
+  const projected = new THREE.Vector3();
+  const viewDir = new THREE.Vector3();
+
+  const updateForView = () => {
+    viewDir.copy(camera.position).sub(controls.target).normalize();
+    if (viewer.floor) {
+      const fade = Math.min(1, Math.max(0, (SHADOW_FADE.to - Math.abs(viewDir.y)) / (SHADOW_FADE.to - SHADOW_FADE.from)));
+      viewer.floor.material.opacity = viewer.theme.shadow * fade;
+      viewer.floor.visible = fade > 0;
+    }
+    viewer.dims.forEach((dim) => {
+      const alongView = Math.abs(viewDir.x * dim.axis[0] + viewDir.y * dim.axis[1] + viewDir.z * dim.axis[2]);
+      dim.line.visible = viewer.showDims && alongView < 0.9;
+    });
+  };
+
+  const placeLabels = () => {
+    viewer.dims.forEach((dim) => {
+      const label = labels.get(dim.key);
+      if (!label) return;
+      if (!dim.line.visible || !viewer.width) {
+        label.hidden = true;
+        return;
+      }
+      projected.copy(dim.anchor).project(camera);
+      const inside = projected.z < 1 && Math.abs(projected.x) <= 1.05 && Math.abs(projected.y) <= 1.05;
+      label.hidden = !inside;
+      if (inside) {
+        const x = ((projected.x + 1) / 2) * viewer.width;
+        const y = ((1 - projected.y) / 2) * viewer.height;
+        label.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -50%)`;
+      }
+    });
   };
 
   viewer.render = () => {
-    if (!viewer.disposed) renderer.render(scene, camera);
+    if (viewer.disposed) return;
+    updateForView();
+    renderer.render(scene, camera);
+    placeLabels();
   };
 
   viewer.resize = () => {
     const width = stage.clientWidth;
     const height = stage.clientHeight;
     if (!width || !height) return;
+    const changed = width !== viewer.width || height !== viewer.height;
+    viewer.width = width;
+    viewer.height = height;
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
+    // Numa vista pronta (o usuário não girou nem aproximou) a peça é reenquadrada.
+    if (changed && viewer.view && viewer.box) viewer.resetView(viewer.view);
+    else viewer.render();
+  };
+
+  viewer.layoutDims = (modes, direction) => {
+    viewer.dims.forEach(({ line }) => {
+      scene.remove(line);
+      disposeObject(line);
+    });
+    if (!viewer.corners) {
+      viewer.dims = [];
+      return;
+    }
+    const { min, max } = viewer.box;
+    const gap = dimensionGap([max.x - min.x, max.y - min.y, max.z - min.z], direction);
+    const layout = dimensionLayout(viewer.corners, viewer.halfWidth, modes, gap);
+    viewer.dimModes = layout.modes;
+    const values = { length: viewer.section.length, height: viewer.section.height, width: viewer.section.width };
+    viewer.dims = layout.dims.map((dim) => {
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute("position", new THREE.Float32BufferAttribute(dim.segments.flatMap(([a, b]) => [...a, ...b]), 3));
+      const line = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: viewer.theme.dim }));
+      line.renderOrder = 2;
+      scene.add(line);
+      labels.get(dim.key).textContent = formatCm(values[dim.key]);
+      return { ...dim, line, anchor: new THREE.Vector3(...dim.at) };
+    });
+  };
+
+  viewer.fitPoints = (direction) => {
+    const { min, max } = viewer.box;
+    const points = [];
+    for (const x of [min.x, max.x]) for (const y of [min.y, max.y]) for (const z of [min.z, max.z]) points.push([x, y, z]);
+    if (viewer.showDims) {
+      viewer.dims.forEach((dim) => {
+        const alongView = Math.abs(direction[0] * dim.axis[0] + direction[1] * dim.axis[1] + direction[2] * dim.axis[2]);
+        if (alongView < 0.9) dim.segments.forEach(([a, b]) => points.push(a, b));
+      });
+    }
+    return points;
+  };
+
+  viewer.resetView = (key = "perspective") => {
+    if (!viewer.box) return;
+    viewer.view = VIEWS[key] ? key : "perspective";
+    const view = VIEWS[viewer.view];
+    const dir = new THREE.Vector3(...view.direction).normalize();
+    viewer.layoutDims(dimensionModes(view.direction), view.direction);
+    camera.fov = view.fov;
+    const { target, distance } = fitView(viewer.fitPoints(dir.toArray()), view.direction, {
+      fovDeg: view.fov, aspect: camera.aspect || 1, margin: 1.1,
+    });
+    camera.near = Math.max(distance / 200, 0.05);
+    camera.far = distance * 8;
+    camera.updateProjectionMatrix();
+    controls.target.set(...target);
+    camera.position.copy(dir.multiplyScalar(distance)).add(controls.target);
+    controls.minDistance = distance * 0.3;
+    controls.maxDistance = distance * 2.5;
+    camera.lookAt(controls.target);
+    controls.update();
     viewer.render();
   };
 
-  viewer.fitDistance = () => {
-    const aspect = camera.aspect || 1;
-    const half = (FOV * Math.PI) / 360;
-    const fitV = viewer.radius / Math.sin(half);
-    const fitH = viewer.radius / Math.sin(Math.atan(Math.tan(half) * Math.min(aspect, 1)));
-    return Math.max(fitV, fitH) * 1.05;
-  };
-
-  viewer.resetView = (direction = VIEW_DIR) => {
-    const distance = viewer.fitDistance();
-    const dir = new THREE.Vector3(...direction).normalize();
-    controls.target.set(0, 0, 0);
-    camera.position.copy(dir.multiplyScalar(distance));
-    controls.minDistance = viewer.radius * 1.2;
-    controls.maxDistance = distance * 3;
-    camera.lookAt(0, 0, 0);
-    controls.update();
+  viewer.setShowDims = (show) => {
+    viewer.showDims = show;
     viewer.render();
   };
 
@@ -158,21 +409,70 @@ function createViewer(slot, stage, { THREE, OrbitControls }) {
     if (viewer.grid) {
       scene.remove(viewer.grid);
       disposeObject(viewer.grid);
+      viewer.grid = null;
     }
+    if (!viewer.section) return;
+    const measure = maxMeasure(viewer.section);
+    const cellCm = gridCellCm(measure);
+    const cells = Math.ceil(Math.max(measure * 1.1, cellCm * 4) / cellCm);
+    const segments = gridSegments({ cellCm, cells, scale: viewer.scale });
     const color = new THREE.Color(viewer.theme.grid);
-    const grid = new THREE.GridHelper(SIZE * 2.4, 24, color, color);
-    grid.material.transparent = true;
-    grid.material.opacity = 0.7;
-    grid.position.y = viewer.floorY ?? -SIZE / 2;
+    const y = viewer.floorY - 0.03;
+    const positions = new Float32Array(segments.length * 6);
+    const colors = new Float32Array(segments.length * 8);
+    segments.forEach(({ from, to, alpha, major }, index) => {
+      positions.set([from[0], y, from[1], to[0], y, to[1]], index * 6);
+      const strength = major ? 1 : 0.62;
+      colors.set([color.r, color.g, color.b, alpha[0] * strength, color.r, color.g, color.b, alpha[1] * strength], index * 8);
+    });
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute("color", new THREE.BufferAttribute(colors, 4));
+    const grid = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({
+      vertexColors: true, transparent: true, depthWrite: false,
+    }));
+    grid.renderOrder = -1;
     scene.add(grid);
     viewer.grid = grid;
+  };
+
+  viewer.buildFloor = () => {
+    if (viewer.floor) {
+      scene.remove(viewer.floor);
+      disposeObject(viewer.floor);
+    }
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(SIZE * 5, SIZE * 5),
+      new THREE.ShadowMaterial({ opacity: viewer.theme.shadow, depthWrite: false }),
+    );
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.y = viewer.floorY - 0.05;
+    floor.receiveShadow = true;
+    floor.renderOrder = -2;
+    scene.add(floor);
+    viewer.floor = floor;
+  };
+
+  viewer.placeLight = () => {
+    const reach = viewer.radius * 1.25;
+    sun.position.copy(new THREE.Vector3(...SUN_DIRECTION).normalize().multiplyScalar(viewer.radius * 3));
+    const shadowCamera = sun.shadow.camera;
+    shadowCamera.left = -reach;
+    shadowCamera.right = reach;
+    shadowCamera.top = reach;
+    shadowCamera.bottom = -reach;
+    shadowCamera.near = viewer.radius * 0.5;
+    shadowCamera.far = viewer.radius * 6;
+    shadowCamera.updateProjectionMatrix();
+    sun.shadow.normalBias = viewer.radius * 0.004;
   };
 
   viewer.applyTheme = () => {
     viewer.theme = readTheme(slot);
     viewer.mesh?.material.color.set(viewer.theme.concrete);
     viewer.edges?.material.color.set(viewer.theme.edge);
-    viewer.buildGrid();
+    viewer.dims.forEach(({ line }) => line.material.color.set(viewer.theme.dim));
+    viewer.buildGrid(); // a opacidade da sombra é refeita no render
     viewer.render();
   };
 
@@ -183,54 +483,48 @@ function createViewer(slot, stage, { THREE, OrbitControls }) {
         disposeObject(object);
       }
     });
-    const shape = new THREE.Shape();
-    (section.sideOutline || section.outline).forEach(([u, v], index) => (index ? shape.lineTo(u, v) : shape.moveTo(u, v)));
-    shape.closePath();
-    const geometry = new THREE.ExtrudeGeometry(shape, {
-      depth: section.sideOutline ? section.width : section.length, bevelEnabled: false, curveSegments: 4, steps: 1,
+    const built = pieceGeometry(THREE, section);
+    Object.assign(viewer, {
+      section, corners: built.corners, halfWidth: built.halfWidth, box: built.box, scale: built.scale,
+      radius: built.solid.boundingSphere.radius, floorY: built.box.min.y,
     });
-    geometry.center();
-    if (!section.sideOutline) geometry.rotateY(Math.PI / 2); // comprimento ao longo de X
-    const scale = SIZE / Math.max(section.length, section.width, section.height, 1);
-    geometry.scale(scale, scale, scale);
-    geometry.computeBoundingSphere();
-    geometry.computeBoundingBox();
-    viewer.radius = geometry.boundingSphere.radius;
-    viewer.floorY = geometry.boundingBox.min.y - 0.5;
-
-    const pixels = new Uint8Array(128 * 128 * 4);
-    let seed = 1729;
-    for (let i = 0; i < pixels.length; i += 4) {
-      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-      pixels[i] = pixels[i+1] = pixels[i+2] = 160 + seed % 70;
-      pixels[i+3] = 255;
-    }
-    const relief = new THREE.DataTexture(pixels, 128, 128);
-    relief.wrapS = relief.wrapT = THREE.RepeatWrapping;
-    relief.repeat.set(0.12, 0.12);
-    relief.magFilter = THREE.LinearFilter;
-    relief.needsUpdate = true;
-    viewer.mesh = new THREE.Mesh(
-      geometry,
-      new THREE.MeshStandardMaterial({ color: viewer.theme.concrete, roughness: 0.93, metalness: 0, bumpMap: relief, bumpScale: 0.08 }),
-    );
-    viewer.edges = new THREE.LineSegments(
-      new THREE.EdgesGeometry(geometry, 20),
-      new THREE.LineBasicMaterial({ color: viewer.theme.edge }),
-    );
+    viewer.mesh = new THREE.Mesh(built.solid, new THREE.MeshStandardMaterial({
+      color: viewer.theme.concrete, map: viewer.maps.tone, bumpMap: viewer.maps.relief, bumpScale: 1.2, roughness: 0.92, metalness: 0,
+    }));
+    viewer.mesh.castShadow = true;
+    viewer.mesh.receiveShadow = true;
+    viewer.edges = new THREE.LineSegments(built.edges, new THREE.LineBasicMaterial({
+      color: viewer.theme.edge, transparent: true, opacity: EDGE_OPACITY,
+    }));
     scene.add(viewer.mesh, viewer.edges);
+    viewer.placeLight();
+    viewer.buildFloor();
     viewer.buildGrid();
-    viewer.resetView();
+    viewer.resetView("perspective");
   };
 
-  controls.addEventListener("change", viewer.render);
+  // Ao girar, as cotas mudam de lado e de afastamento para continuar legíveis.
+  viewer.onChange = () => {
+    const direction = viewDir.copy(camera.position).sub(controls.target).toArray();
+    const modes = dimensionModes(direction);
+    if (viewer.dimModes && !sameDimensionModes(modes, viewer.dimModes)) viewer.layoutDims(modes, direction);
+    viewer.render();
+  };
+  viewer.onStart = () => {
+    viewer.view = null;
+    viewer.onUserMove?.();
+  };
+  controls.addEventListener("change", viewer.onChange);
+  controls.addEventListener("start", viewer.onStart);
   viewer.resizeObserver = new ResizeObserver(viewer.resize);
   viewer.resizeObserver.observe(stage);
   return viewer;
 }
 
 function buildMarkup(slot) {
-  slot.innerHTML = `<div class="piece3d"><div class="piece3d-stage" role="img"></div><p class="piece3d-caption"></p><p class="piece3d-note"></p><div class="piece3d-actions"><button class="icon-btn" type="button" data-piece3d-reset>Perspectiva</button><button class="icon-btn" type="button" data-view="top">Superior</button><button class="icon-btn" type="button" data-view="side">Lateral</button><button class="icon-btn" type="button" data-view="section">Seção</button></div></div>`;
+  const views = VIEW_BUTTONS.map(([key, text]) =>
+    `<button class="icon-btn" type="button" data-view="${key}" aria-pressed="${key === "perspective"}">${text}</button>`).join("");
+  slot.innerHTML = `<div class="piece3d"><div class="piece3d-stage" role="img"></div><p class="piece3d-caption"></p><p class="piece3d-note"></p><div class="piece3d-actions" role="group" aria-label="Vistas da peça">${views}<button class="icon-btn piece3d-toggle" type="button" data-piece3d-dims aria-pressed="true">Cotas</button></div></div>`;
   const root = slot.querySelector(".piece3d");
   return {
     root,
@@ -238,17 +532,31 @@ function buildMarkup(slot) {
     caption: root.querySelector(".piece3d-caption"),
     note: root.querySelector(".piece3d-note"),
     actions: root.querySelector(".piece3d-actions"),
-    reset: root.querySelector("[data-piece3d-reset]"),
+    dimsToggle: root.querySelector("[data-piece3d-dims]"),
   };
+}
+
+function markView(state, key) {
+  state.view = key;
+  state.actions.querySelectorAll("[data-view]").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.view === key));
+  });
 }
 
 function updateNote(state) {
   const { section, viewer, failed, note, actions } = state;
   const parts = [];
-  if (viewer) parts.push("Arraste para girar · role ou use dois dedos para aproximar.");
-  else if (failed) parts.push("Vista isométrica: o 3D não está disponível neste aparelho.");
-  if (section.sideOutline) parts.push("Bra\u00e7o ilustrativo: apoio e perfil de altura vari\u00e1vel aproximados. Confirmar geometria no projeto PRELUX; n\u00e3o usar para fabrica\u00e7\u00e3o.");
-  else if (section.approximate) parts.push("Seção especial: o desenho usa o contorno externo; a área de concreto vem do projeto.");
+  if (viewer) {
+    parts.push("Arraste para girar · role ou use dois dedos para aproximar.");
+    parts.push(`Quadriculado de ${gridCellCm(maxMeasure(section))} cm.`);
+  } else if (failed) {
+    parts.push("Vista isométrica: o 3D não está disponível neste aparelho.");
+  }
+  if (section.sideOutline) {
+    parts.push(`Braço com a seção da forma fixa. O corte de prumo a ${ARM_PLUMB_CUT_DEG}° e os furos da ligação na cumeeira são ilustrativos: confirme no projeto PRELUX.`);
+  } else if (section.approximate) {
+    parts.push("Seção especial: o desenho usa o contorno externo; a área de concreto vem do projeto.");
+  }
   if (!viewer && failed && state.poster?.querySelector("[data-shortened]")) {
     parts.push("Comprimento encurtado no desenho; as cotas mostram o valor real.");
   }
@@ -264,14 +572,17 @@ async function activate3d(slot, state) {
     if (token !== state.token || !slot.isConnected) return;
     disposeDetached();
     const viewer = createViewer(slot, state.stage, libs);
+    viewer.showDims = state.showDims;
+    viewer.onUserMove = () => markView(state, null);
     state.viewer = viewer;
     liveViewers.add(viewer);
     ensureThemeListener();
     state.poster?.remove();
     state.poster = null;
-    state.stage.appendChild(viewer.canvas);
+    state.stage.append(viewer.canvas, viewer.labelLayer);
     viewer.resize();
     viewer.setSection(state.section);
+    markView(state, "perspective");
   } catch (error) {
     if (token === state.token) state.failed = true;
   } finally {
@@ -294,7 +605,10 @@ export function showPiecePreview(slot, piece, { label = "" } = {}) {
 
   if (!state || !slot.contains(state.root)) {
     if (state) disposeViewer(state.viewer);
-    state = { token: 0, viewer: null, failed: false, loading: false, poster: null, ...buildMarkup(slot) };
+    state = {
+      token: 0, viewer: null, failed: false, loading: false, poster: null, view: "perspective", showDims: true,
+      ...buildMarkup(slot),
+    };
     states.set(slot, state);
   }
   state.section = section;
@@ -302,13 +616,22 @@ export function showPiecePreview(slot, piece, { label = "" } = {}) {
   const title = `Peça em 3D: ${label ? `${label} · ` : ""}${dims}`;
   state.stage.setAttribute("aria-label", title);
   state.caption.textContent = dims;
-  state.reset.onclick = () => state.viewer?.resetView();
-  state.actions.querySelectorAll('[data-view]').forEach(button => {
-    button.onclick = () => state.viewer?.resetView({top:[0,1,0.001],side:[0,0,1],section:[1,0,0]}[button.dataset.view]);
+  state.actions.querySelectorAll("[data-view]").forEach((button) => {
+    button.onclick = () => {
+      if (!state.viewer) return;
+      state.viewer.resetView(button.dataset.view);
+      markView(state, button.dataset.view);
+    };
   });
+  state.dimsToggle.onclick = () => {
+    state.showDims = !state.showDims;
+    state.dimsToggle.setAttribute("aria-pressed", String(state.showDims));
+    state.viewer?.setShowDims(state.showDims);
+  };
 
   if (state.viewer) {
     state.viewer.setSection(section);
+    markView(state, "perspective");
   } else {
     if (!state.poster) {
       state.poster = document.createElement("div");

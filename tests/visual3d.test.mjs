@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pieceSection, polygonArea, sectionDimensionText } from "../dist/js/features/visual3d/section.js";
+import { pieceSection, polygonArea, sectionDimensionText, ARM_PLUMB_CUT_DEG } from "../dist/js/features/visual3d/section.js";
 import { escapeXml, isoPoint, polygonPoints, prismFaces, sectionIsoSvg, boxFaces } from "../dist/js/features/visual3d/iso-svg.js";
 import { calculateChannelMetrics } from "../dist/js/domain/channel-metrics.js";
 
@@ -162,11 +162,48 @@ test("boxFaces devolve topo, direita e esquerda da caixa", () => {
   assert.deepEqual(faces.top[0], [0, 0, 3]);
 });
 
-test('arm illustration preserves envelope and has a sloping profile', () => {
- const s=pieceSection({kind:'braco',x:25,y:300,z:52});
- assert.equal(s.approximate,true);
- assert.equal(Math.max(...s.sideOutline.map(p=>p[0])),300);
- assert.equal(Math.max(...s.sideOutline.map(p=>p[1])),52);
- assert.ok(polygonArea(s.sideOutline)<300*52);
- assert.ok(sectionIsoSvg(s).includes('<polygon'));
+test("braço mantém a seção da forma fixa: perfil com área Y × Z e pontas no prumo", () => {
+  const s = pieceSection({ piece_kind: "braco", dimension_x_cm: 25, dimension_y_cm: 300, dimension_z_cm: 52 });
+  const shift = 52 * Math.tan((ARM_PLUMB_CUT_DEG * Math.PI) / 180);
+  assert.equal(s.approximate, true);
+  assert.equal(polygonArea(s.outline), 25 * 52);
+  // O volume do desenho é o do cadastro: área lateral Y × Z vezes a base X.
+  assert.ok(relativeError(polygonArea(s.sideOutline), 300 * 52) < 1e-9);
+  const [a, b, c, d] = s.sideOutline;
+  assert.deepEqual(a, [0, 0]);
+  assert.deepEqual(b, [300, 0]);
+  assert.equal(c[1], 52);
+  assert.equal(d[1], 52);
+  // Topo do mesmo tamanho que o fundo e as duas pontas paralelas.
+  assert.ok(Math.abs(c[0] - d[0] - 300) < 1e-9);
+  assert.ok(Math.abs(c[0] - b[0] - (d[0] - a[0])) < 1e-9);
+  assert.ok(Math.abs(d[0] - shift) < 1e-9);
+  assert.ok(s.chamfer > 0);
+  assert.ok(sectionIsoSvg(s).includes("<polygon"));
+});
+
+test("furos do braço ficam dentro do perfil, perto da ponta da cumeeira", () => {
+  const s = pieceSection({ piece_kind: "braco", x: 25, y: 400, z: 35 });
+  const tan = Math.tan((ARM_PLUMB_CUT_DEG * Math.PI) / 180);
+  assert.equal(s.holes.length, 2);
+  for (const { u, v, r } of s.holes) {
+    assert.ok(v - r > 0 && v + r < 35);
+    // Na altura do furo, o perfil vai de v·tg(15°) até 400 + v·tg(15°).
+    assert.ok(u - r > v * tan && u + r < 400 + v * tan);
+    assert.ok(u > 400 / 2);
+  }
+  // Braço curto ou baixo demais não leva furo.
+  assert.deepEqual(pieceSection({ piece_kind: "braco", x: 25, y: 60, z: 35 }).holes, []);
+  assert.deepEqual(pieceSection({ piece_kind: "braco", x: 25, y: 400, z: 15 }).holes, []);
+});
+
+test("pilar, viga e placa têm chanfro e calha não", () => {
+  for (const kind of ["pilar", "viga", "placa"]) {
+    const section = pieceSection({ piece_kind: kind, x: 30, y: 200, z: 40 });
+    assert.ok(section.chamfer > 0 && section.chamfer <= 2, kind);
+  }
+  const thin = pieceSection({ piece_kind: "placa", x: 100, y: 200, z: 1.2 });
+  assert.ok(thin.chamfer <= 1.2 / 4);
+  const calha = pieceSection({ piece_kind: "calha", channelGeometry: { ...base, profile: "u_retangular" } });
+  assert.equal(calha.chamfer, undefined);
 });
