@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  cameraBasis, chamferPolygon, concreteTexture, dimensionGap, dimensionLayout, dimensionModes, fitView,
+  cameraBasis, chamferPolygon, concreteTexture, dimensionGap, dimensionLayout, dimensionModes, fitDistance, fitView,
   gridCellCm, gridSegments, profileCorners, sameDimensionModes,
 } from "../dist/js/features/visual3d/scene-math.js";
 import { polygonArea } from "../dist/js/features/visual3d/section.js";
@@ -29,7 +29,7 @@ test("quadriculado usa passo redondo com até 12 células na maior medida", () =
   assert.equal(gridCellCm(300), 25);
   assert.equal(gridCellCm(400), 50);
   assert.equal(gridCellCm(1200), 100);
-  assert.equal(gridCellCm(5000), 200);
+  assert.equal(gridCellCm(5000), 800);
   assert.equal(gridCellCm(0), 5);
   assert.equal(gridCellCm("abc"), 5);
 });
@@ -181,4 +181,55 @@ test("cantos do perfil lateral seguem as pontas cortadas do braço", () => {
   // A cota de altura sai além da ponta mais longa (o topo, no corte de prumo).
   const height = dimensionLayout(corners, 12.5, dimensionModes([0.85, 0.95, 1.4]), 2).dims.find((dim) => dim.key === "height");
   assertPoint(height.at, [316, 26, 12.5]);
+});
+
+test("fitView e fitDistance lidam com nuvem vazia, ponto único e pontos colineares ao eixo da câmera sem NaN", () => {
+  assert.equal(fitDistance([], [0.85, 0.95, 1.4]), 0);
+  assert.deepEqual(fitView([], [0.85, 0.95, 1.4]), { target: [0, 0, 0], distance: 0 });
+
+  for (const [points, direction] of [
+    [[[0, 0, 0]], [0.85, 0.95, 1.4]],
+    [[[15, -4, 8]], [0.85, 0.95, 1.4]],
+    [[[0, 0, -10], [0, 0, 10]], [0, 0, 1]],
+    [[[1, 1, 1], [3, 3, 3]], [1, 1, 1]],
+  ]) {
+    const distance = fitDistance(points, direction, { fovDeg: 32, aspect: 1.5, margin: 1.1 });
+    assert.ok(Number.isFinite(distance) && distance >= 0, `fitDistance inválido: ${distance}`);
+    const view = fitView(points, direction, { fovDeg: 32, aspect: 1.5, margin: 1.1 });
+    assert.ok(Number.isFinite(view.distance) && view.distance >= 0, `fitView.distance inválido: ${view.distance}`);
+    assert.equal(view.target.length, 3);
+    assert.ok(view.target.every(Number.isFinite), `fitView.target com NaN: ${view.target}`);
+  }
+});
+
+test("chamferPolygon ignora vértices consecutivos duplicados sem gerar NaN", () => {
+  const withDupes = [[0, 0], [0, 0], [30, 0], [30, 40], [30, 40], [0, 40]];
+  const cut = chamferPolygon(withDupes, 2);
+  assert.equal(cut.length, 8);
+  for (const [x, y] of cut) {
+    assert.ok(Number.isFinite(x) && Number.isFinite(y), `vértice inválido: ${x}, ${y}`);
+  }
+  assert.ok(near(polygonArea(cut), 30 * 40 - 4));
+});
+
+test("quadriculado escala o passo acima de 200 cm para peças gigantes e devolve vazio com parâmetros não positivos", () => {
+  assert.equal(gridCellCm(5000), 800);
+  assert.equal(gridCellCm(10000), 1600);
+  assert.deepEqual(gridSegments({ cellCm: 0, cells: 8, scale: 1 }), []);
+  assert.deepEqual(gridSegments({ cellCm: -25, cells: 8, scale: 1 }), []);
+  assert.deepEqual(gridSegments({ cellCm: 25, cells: 0, scale: 1 }), []);
+  assert.deepEqual(gridSegments({ cellCm: 25, cells: -4, scale: 1 }), []);
+  assert.deepEqual(gridSegments({ cellCm: 25, cells: 8, scale: 0 }), []);
+  assert.deepEqual(gridSegments({ cellCm: 25, cells: 8, scale: -0.5 }), []);
+  assert.deepEqual(gridSegments({}), []);
+});
+
+test("profileCorners devolve cantos finitos em zero quando o contorno está vazio", () => {
+  for (const empty of [[], null, undefined]) {
+    const corners = profileCorners(empty);
+    assert.deepEqual(corners, { bl: [0, 0], br: [0, 0], tl: [0, 0], tr: [0, 0] });
+    for (const point of Object.values(corners)) {
+      assert.ok(point.every(Number.isFinite));
+    }
+  }
 });

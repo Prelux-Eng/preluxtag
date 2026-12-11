@@ -112,7 +112,7 @@ h1, h2, h3, h4 { color: var(--ink-900); letter-spacing: -.01em; }
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
 }
-:focus-visible { outline: none; box-shadow: var(--focus); }
+:focus-visible { outline: 2px solid transparent; box-shadow: var(--focus); }
 [hidden] { display: none !important; }
 
 /* 3. Estrutura ------------------------------------------------------------- */
@@ -1557,17 +1557,23 @@ main { min-width: 0; }
   white-space: nowrap;
 }
 .piece3d-dim[hidden] { display: none; }
-.piece3d-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.piece3d-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
 .piece3d-actions[hidden] { display: none; }
+.piece3d-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .piece3d-actions .icon-btn[aria-pressed="true"] { border-color: var(--blue-500); background: var(--blue-50); color: var(--blue-700); }
-.piece3d-actions .piece3d-toggle { margin-left: auto; }
+.piece3d-actions .piece3d-toggle { margin-left: 4px; }
 .piece3d-modal { z-index: 35; }
 .piece3d-modal .modal-card { width: min(920px, 100%); }
 .piece3d-modal-body { padding: 18px 22px 22px; }
 .piece3d-modal .piece3d-stage { height: min(62vh, 520px); }
 @media (max-width: 620px) {
   .piece3d-stage { height: 200px; }
+  .piece3d-modal .piece3d-stage { height: min(44vh, 300px); }
   .piece3d-modal-body { padding: 14px 16px 18px; }
+  .piece3d-actions { flex-direction: column; align-items: stretch; gap: 6px; }
+  .piece3d-group { width: 100%; gap: 6px; }
+  .piece3d-actions .icon-btn { min-height: 36px; padding: 0 9px; }
+  .piece3d-actions .piece3d-toggle { margin-left: 0; }
 }
 
 /* 12. Linha de produção isométrica (production-line.js) --------------------- */

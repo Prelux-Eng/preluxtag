@@ -207,3 +207,36 @@ test("pilar, viga e placa têm chanfro e calha não", () => {
   const calha = pieceSection({ piece_kind: "calha", channelGeometry: { ...base, profile: "u_retangular" } });
   assert.equal(calha.chamfer, undefined);
 });
+
+test("pieceSection devolve null para entrada nula ou indefinida", () => {
+  assert.equal(pieceSection(null), null);
+  assert.equal(pieceSection(undefined), null);
+});
+
+test("calha trapezoidal recusa base nula ou vazia, alargada para baixo ou com paredes cruzadas", () => {
+  const trap = { ...base, profile: "trapezoidal", outerBottomWidthCm: 30, innerBottomWidthCm: 20 };
+  assert.equal(pieceSection({ piece_kind: "calha", channelGeometry: { ...trap, outerBottomWidthCm: null } }), null);
+  assert.equal(pieceSection({ piece_kind: "calha", channelGeometry: { ...trap, outerBottomWidthCm: "" } }), null);
+  assert.equal(pieceSection({ piece_kind: "calha", channelGeometry: { ...trap, innerBottomWidthCm: null } }), null);
+  assert.equal(pieceSection({ piece_kind: "calha", channelGeometry: { ...trap, innerBottomWidthCm: "" } }), null);
+  assert.equal(pieceSection({ piece_kind: "calha", channelGeometry: { ...trap, outerBottomWidthCm: 45 } }), null);
+  assert.equal(pieceSection({ piece_kind: "calha", channelGeometry: { ...trap, outerBottomWidthCm: 35, innerBottomWidthCm: 32 } }), null);
+  // No fundo da calha (altura interna 25 de 30), a largura externa é 40 + (10 - 40) * 25 / 30 = 15 cm.
+  assert.equal(pieceSection({ piece_kind: "calha", channelGeometry: { ...trap, outerBottomWidthCm: 10, innerBottomWidthCm: 20 } }), null);
+  assert.equal(pieceSection({ piece_kind: "calha", channelGeometry: { ...trap, outerBottomWidthCm: 10, innerBottomWidthCm: 15 } }), null);
+});
+
+test("calha personalizada recusa área líquida ausente, não positiva ou maior que o envelope", () => {
+  const custom = { profile: "personalizada", lengthCm: 100, outerTopWidthCm: 40, outerHeightCm: 30 };
+  assert.equal(pieceSection({ piece_kind: "calha", channelGeometry: custom }), null);
+  assert.equal(pieceSection({ piece_kind: "calha", channelGeometry: { ...custom, netAreaCm2: 0 } }), null);
+  assert.equal(pieceSection({ piece_kind: "calha", channelGeometry: { ...custom, netAreaCm2: -50 } }), null);
+  assert.equal(pieceSection({ piece_kind: "calha", channelGeometry: { ...custom, netAreaCm2: 40 * 30 + 1 } }), null);
+});
+
+test("sectionIsoSvg emite variáveis CSS de concreto e borda para seguir o tema", () => {
+  const section = pieceSection({ piece_kind: "pilar", dimension_x_cm: 30, dimension_y_cm: 200, dimension_z_cm: 40 });
+  const svg = sectionIsoSvg(section);
+  assert.match(svg, /var\(--piece3d-concrete/);
+  assert.match(svg, /var\(--piece3d-edge/);
+});

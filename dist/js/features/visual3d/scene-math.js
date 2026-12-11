@@ -12,8 +12,12 @@ const GRID_TARGET_CELLS = 12;
 /** Lado da célula do quadriculado: o menor passo com até 12 células na maior medida. */
 export function gridCellCm(maxCm) {
   const size = Number(maxCm);
-  if (!(size > 0)) return GRID_STEPS[0];
-  return GRID_STEPS.find((step) => size / step <= GRID_TARGET_CELLS) ?? GRID_STEPS[GRID_STEPS.length - 1];
+  if (!Number.isFinite(size) || !(size > 0)) return GRID_STEPS[0];
+  const found = GRID_STEPS.find((step) => size / step <= GRID_TARGET_CELLS);
+  if (found) return found;
+  let step = GRID_STEPS[GRID_STEPS.length - 1];
+  while (size / step > GRID_TARGET_CELLS) step *= 2;
+  return step;
 }
 
 /**
@@ -22,8 +26,9 @@ export function gridCellCm(maxCm) {
  * Devolve posições [x, z] dos dois pontos de cada segmento, a opacidade de cada
  * ponto e se a linha é principal (a cada 1 m, quando o passo divide 100 cm).
  */
-export function gridSegments({ cellCm, cells, scale = 1 }) {
-  const count = Math.max(1, Math.round(cells));
+export function gridSegments({ cellCm, cells, scale = 1 } = {}) {
+  if (!Number.isFinite(cellCm) || !(cellCm > 0) || !Number.isFinite(scale) || !(scale > 0) || !(cells > 0)) return [];
+  const count = Math.min(64, Math.max(1, Math.round(cells)));
   const cell = cellCm * scale;
   const half = count * cell;
   const majorEvery = cellCm < 100 && 100 % cellCm === 0 ? 100 / cellCm : 0;
@@ -71,15 +76,22 @@ export function cameraBasis(direction) {
   return { back, right, up };
 }
 
+function safeFovDeg(fovDeg) {
+  const value = Number(fovDeg);
+  if (!Number.isFinite(value)) return 45;
+  return Math.min(179, Math.max(1, value));
+}
+
 /**
  * Distância da câmera, vista de `direction` e mirando `target`, para que todos
  * os pontos caibam na tela. Considera a perspectiva: cada ponto precisa caber
  * no campo de visão na profundidade em que está.
  */
-export function fitDistance(points, direction, { fovDeg, aspect = 1, margin = 1.1, target = [0, 0, 0] }) {
+export function fitDistance(points, direction, { fovDeg, aspect = 1, margin = 1.1, target = [0, 0, 0] } = {}) {
+  if (!points?.length) return 0;
   const { back, right, up } = cameraBasis(direction);
-  const tanV = Math.tan((fovDeg * Math.PI) / 360);
-  const tanH = tanV * (aspect > 0 ? aspect : 1);
+  const tanV = Math.tan((safeFovDeg(fovDeg) * Math.PI) / 360);
+  const tanH = tanV * (Number.isFinite(aspect) && aspect > 0 ? aspect : 1);
   let distance = 0;
   for (const point of points) {
     const offset = [point[0] - target[0], point[1] - target[1], point[2] - target[2]];
@@ -97,18 +109,21 @@ export function fitDistance(points, direction, { fovDeg, aspect = 1, margin = 1.
  * Alvo e distância que enquadram os pontos e centralizam o conjunto na tela.
  * O alvo anda só no plano da tela, então a peça continua no meio da órbita.
  */
-export function fitView(points, direction, options) {
+export function fitView(points, direction, options = {}) {
+  if (!points?.length) return { target: [0, 0, 0], distance: 0 };
   const { back, right, up } = cameraBasis(direction);
-  const tanV = Math.tan((options.fovDeg * Math.PI) / 360);
-  const tanH = tanV * (options.aspect > 0 ? options.aspect : 1);
+  const tanV = Math.tan((safeFovDeg(options.fovDeg) * Math.PI) / 360);
+  const tanH = tanV * (Number.isFinite(options.aspect) && options.aspect > 0 ? options.aspect : 1);
   let target = [0, 0, 0];
   for (let pass = 0; pass < 8; pass += 1) {
     const distance = fitDistance(points, direction, { ...options, target });
+    if (!(distance > 0)) break;
     const low = { x: Infinity, y: Infinity, depthX: 1, depthY: 1 };
     const high = { x: -Infinity, y: -Infinity, depthX: 1, depthY: 1 };
     for (const point of points) {
       const offset = [point[0] - target[0], point[1] - target[1], point[2] - target[2]];
       const depth = distance - dot(offset, back);
+      if (!(depth > 1e-9)) continue;
       const x = dot(offset, right) / (depth * tanH);
       const y = dot(offset, up) / (depth * tanV);
       if (x < low.x) Object.assign(low, { x, depthX: depth });
@@ -116,6 +131,7 @@ export function fitView(points, direction, options) {
       if (y < low.y) Object.assign(low, { y, depthY: depth });
       if (y > high.y) Object.assign(high, { y, depthY: depth });
     }
+    if (!Number.isFinite(low.x) || !Number.isFinite(high.x) || !Number.isFinite(low.y) || !Number.isFinite(high.y)) break;
     const centerX = (low.x + high.x) / 2;
     const centerY = (low.y + high.y) / 2;
     if (Math.abs(centerX) < 1e-5 && Math.abs(centerY) < 1e-5) break;
@@ -133,7 +149,9 @@ export function fitView(points, direction, options) {
  * arestas. O corte nunca passa de um terço da aresta. Mantém o sentido dos pontos.
  */
 export function chamferPolygon(points, size) {
-  if (!(size > 0)) return points.map((point) => [...point]);
+  if (!Array.isArray(points) || points.length < 3 || !(size > 0)) {
+    return Array.isArray(points) ? points.map((point) => [...point]) : [];
+  }
   const out = [];
   const total = points.length;
   for (let index = 0; index < total; index += 1) {
@@ -144,6 +162,10 @@ export function chamferPolygon(points, size) {
     const toNext = [next[0] - current[0], next[1] - current[1]];
     const lengthPrevious = Math.hypot(...toPrevious);
     const lengthNext = Math.hypot(...toNext);
+    if (lengthPrevious <= 1e-9 || lengthNext <= 1e-9) {
+      out.push([...current]);
+      continue;
+    }
     const cut = Math.min(size, lengthPrevious / 3, lengthNext / 3);
     out.push([current[0] + (toPrevious[0] / lengthPrevious) * cut, current[1] + (toPrevious[1] / lengthPrevious) * cut]);
     out.push([current[0] + (toNext[0] / lengthNext) * cut, current[1] + (toNext[1] / lengthNext) * cut]);
@@ -385,10 +407,14 @@ export function dimensionLayout({ bl, br, tl, tr }, halfWidth, modes, gap) {
 
 /** Cantos do perfil lateral (plano x-y) de um contorno qualquer. */
 export function profileCorners(points) {
+  if (!points?.length) {
+    return { bl: [0, 0], br: [0, 0], tl: [0, 0], tr: [0, 0] };
+  }
   const ys = points.map(([, y]) => y);
   const minY = Math.min(...ys);
   const maxY = Math.max(...ys);
-  const near = (value, target) => Math.abs(value - target) < 1e-6 * Math.max(1, Math.abs(target));
+  const tolerance = Math.max(1e-12, Math.abs(maxY - minY)) * 1e-6;
+  const near = (value, target) => Math.abs(value - target) <= tolerance;
   const bottom = points.filter(([, y]) => near(y, minY)).map(([x]) => x);
   const top = points.filter(([, y]) => near(y, maxY)).map(([x]) => x);
   return {

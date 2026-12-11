@@ -22,6 +22,7 @@ const VIEWS = {
   section: { direction: [1, 0, 0], fov: FOV_AXIS },
 };
 const VIEW_BUTTONS = [["perspective", "Perspectiva"], ["top", "Superior"], ["side", "Lateral"], ["section", "Seção"]];
+const MODE_BUTTONS = [["edges", "Sólido + Arestas"], ["solid", "Sólido"], ["wire", "Aramado"]];
 const SUN_DIRECTION = [0.32, 1, 0.38]; // sol alto: a sombra fica perto da peça
 const TEXTURE_TILE_CM = 80; // um ladrilho da textura cobre 80 cm de peça
 const EDGE_OPACITY = 0.55;
@@ -137,7 +138,8 @@ function pieceGeometry(THREE, section) {
   const depth = side ? section.width : section.length;
   const chamfer = section.chamfer > 0 ? section.chamfer : 0;
   // Furo pequeno com chanfro grande vira escareado: o braço usa chanfro menor.
-  const bevel = holes.length ? Math.min(chamfer, 0.5) : chamfer;
+  const maxBevel = Math.max(0, (depth - 0.02) / 2);
+  const bevel = Math.min(holes.length ? Math.min(chamfer, 0.5) : chamfer, maxBevel);
 
   const solid = new THREE.ExtrudeGeometry(makeShape(THREE, chamfer ? chamferPolygon(profile, chamfer) : profile, holes), {
     depth: Math.max(depth - 2 * bevel, 0.01),
@@ -185,12 +187,17 @@ function disposeViewer(viewer) {
   viewer.controls.removeEventListener("change", viewer.onChange);
   viewer.controls.removeEventListener("start", viewer.onStart);
   viewer.controls.dispose();
+  const meshMaterial = viewer.mesh?.material;
   [viewer.mesh, viewer.edges, viewer.grid, viewer.floor, ...viewer.dims.map((dim) => dim.line)].forEach((object) => {
     if (object) {
       viewer.scene.remove(object);
       disposeObject(object);
     }
   });
+  if (viewer.solidMaterial && viewer.solidMaterial !== meshMaterial) viewer.solidMaterial.dispose();
+  if (viewer.wireMaterial && viewer.wireMaterial !== meshMaterial) viewer.wireMaterial.dispose();
+  viewer.solidMaterial = null;
+  viewer.wireMaterial = null;
   // Antes do renderizador: o dispose da textura apaga a cópia dela na placa de vídeo.
   viewer.maps.tone.dispose();
   viewer.maps.relief.dispose();
@@ -212,9 +219,8 @@ function disposeDetached() {
 }
 
 function onThemeChange() {
-  liveViewers.forEach((viewer) => {
-    if (viewer.slot.isConnected) viewer.applyTheme();
-  });
+  disposeDetached();
+  liveViewers.forEach((viewer) => viewer.applyTheme());
 }
 
 function ensureThemeListener() {
@@ -227,6 +233,7 @@ export function disposePiecePreview(slot) {
   const state = states.get(slot);
   if (!state) return;
   state.token += 1;
+  state.loading = false;
   disposeViewer(state.viewer);
   state.viewer = null;
 }
@@ -275,12 +282,16 @@ function createViewer(slot, stage, { THREE, OrbitControls }) {
   controls.enableDamping = false;
   controls.maxPolarAngle = Math.PI / 2; // não passa para baixo do piso
 
+  const theme = readTheme(slot);
   const viewer = {
     slot, stage, THREE, renderer, canvas, labelLayer, labels, scene, camera, controls, sun,
-    maps: concreteMapsFor(THREE), view: null,
+    maps: concreteMapsFor(THREE), view: null, currentView: null,
+    displayMode: "edges",
+    solidMaterial: null,
+    wireMaterial: new THREE.MeshBasicMaterial({ color: theme.dim, wireframe: true }),
     mesh: null, edges: null, grid: null, floor: null, dims: [], dimModes: null, showDims: true,
     section: null, corners: null, halfWidth: 0, box: null, scale: 1, floorY: -SIZE / 2,
-    radius: SIZE, width: 0, height: 0, disposed: false, theme: readTheme(slot), onUserMove: null,
+    radius: SIZE, width: 0, height: 0, disposed: false, theme, onUserMove: null,
   };
 
   const projected = new THREE.Vector3();
@@ -308,7 +319,7 @@ function createViewer(slot, stage, { THREE, OrbitControls }) {
         return;
       }
       projected.copy(dim.anchor).project(camera);
-      const inside = projected.z < 1 && Math.abs(projected.x) <= 1.05 && Math.abs(projected.y) <= 1.05;
+      const inside = projected.z >= -1 && projected.z <= 1 && Math.abs(projected.x) <= 1.05 && Math.abs(projected.y) <= 1.05;
       label.hidden = !inside;
       if (inside) {
         const x = ((projected.x + 1) / 2) * viewer.width;
@@ -329,6 +340,7 @@ function createViewer(slot, stage, { THREE, OrbitControls }) {
     const width = stage.clientWidth;
     const height = stage.clientHeight;
     if (!width || !height) return;
+    const hadSize = viewer.width > 0 && viewer.height > 0;
     const changed = width !== viewer.width || height !== viewer.height;
     viewer.width = width;
     viewer.height = height;
@@ -336,7 +348,8 @@ function createViewer(slot, stage, { THREE, OrbitControls }) {
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
     // Numa vista pronta (o usuário não girou nem aproximou) a peça é reenquadrada.
-    if (changed && viewer.view && viewer.box) viewer.resetView(viewer.view);
+    if (!hadSize && viewer.box) viewer.resetView(viewer.currentView || "perspective");
+    else if (changed && viewer.view && viewer.box) viewer.resetView(viewer.view);
     else viewer.render();
   };
 
@@ -381,6 +394,7 @@ function createViewer(slot, stage, { THREE, OrbitControls }) {
   viewer.resetView = (key = "perspective") => {
     if (!viewer.box) return;
     viewer.view = VIEWS[key] ? key : "perspective";
+    viewer.currentView = viewer.view;
     const view = VIEWS[viewer.view];
     const dir = new THREE.Vector3(...view.direction).normalize();
     viewer.layoutDims(dimensionModes(view.direction), view.direction);
@@ -402,6 +416,17 @@ function createViewer(slot, stage, { THREE, OrbitControls }) {
 
   viewer.setShowDims = (show) => {
     viewer.showDims = show;
+    viewer.render();
+  };
+
+  viewer.setDisplayMode = (mode) => {
+    const next = mode === "solid" || mode === "wire" ? mode : "edges";
+    viewer.displayMode = next;
+    if (viewer.mesh) {
+      viewer.mesh.material = next === "wire" ? viewer.wireMaterial : viewer.solidMaterial;
+      viewer.mesh.castShadow = next !== "wire";
+    }
+    if (viewer.edges) viewer.edges.visible = next === "edges";
     viewer.render();
   };
 
@@ -469,7 +494,8 @@ function createViewer(slot, stage, { THREE, OrbitControls }) {
 
   viewer.applyTheme = () => {
     viewer.theme = readTheme(slot);
-    viewer.mesh?.material.color.set(viewer.theme.concrete);
+    viewer.solidMaterial?.color.set(viewer.theme.concrete);
+    viewer.wireMaterial?.color.set(viewer.theme.dim);
     viewer.edges?.material.color.set(viewer.theme.edge);
     viewer.dims.forEach(({ line }) => line.material.color.set(viewer.theme.dim));
     viewer.buildGrid(); // a opacidade da sombra é refeita no render
@@ -477,26 +503,36 @@ function createViewer(slot, stage, { THREE, OrbitControls }) {
   };
 
   viewer.setSection = (section) => {
-    [viewer.mesh, viewer.edges].forEach((object) => {
-      if (object) {
-        scene.remove(object);
-        disposeObject(object);
-      }
-    });
+    if (viewer.mesh) {
+      scene.remove(viewer.mesh);
+      viewer.mesh.geometry?.dispose();
+      viewer.mesh = null;
+    }
+    if (viewer.solidMaterial) {
+      viewer.solidMaterial.dispose();
+      viewer.solidMaterial = null;
+    }
+    if (viewer.edges) {
+      scene.remove(viewer.edges);
+      disposeObject(viewer.edges);
+      viewer.edges = null;
+    }
     const built = pieceGeometry(THREE, section);
     Object.assign(viewer, {
       section, corners: built.corners, halfWidth: built.halfWidth, box: built.box, scale: built.scale,
       radius: built.solid.boundingSphere.radius, floorY: built.box.min.y,
     });
-    viewer.mesh = new THREE.Mesh(built.solid, new THREE.MeshStandardMaterial({
+    viewer.solidMaterial = new THREE.MeshStandardMaterial({
       color: viewer.theme.concrete, map: viewer.maps.tone, bumpMap: viewer.maps.relief, bumpScale: 1.2, roughness: 0.92, metalness: 0,
-    }));
+    });
+    viewer.mesh = new THREE.Mesh(built.solid, viewer.solidMaterial);
     viewer.mesh.castShadow = true;
     viewer.mesh.receiveShadow = true;
     viewer.edges = new THREE.LineSegments(built.edges, new THREE.LineBasicMaterial({
       color: viewer.theme.edge, transparent: true, opacity: EDGE_OPACITY,
     }));
     scene.add(viewer.mesh, viewer.edges);
+    viewer.setDisplayMode(viewer.displayMode);
     viewer.placeLight();
     viewer.buildFloor();
     viewer.buildGrid();
@@ -524,7 +560,9 @@ function createViewer(slot, stage, { THREE, OrbitControls }) {
 function buildMarkup(slot) {
   const views = VIEW_BUTTONS.map(([key, text]) =>
     `<button class="icon-btn" type="button" data-view="${key}" aria-pressed="${key === "perspective"}">${text}</button>`).join("");
-  slot.innerHTML = `<div class="piece3d"><div class="piece3d-stage" role="img"></div><p class="piece3d-caption"></p><p class="piece3d-note"></p><div class="piece3d-actions" role="group" aria-label="Vistas da peça">${views}<button class="icon-btn piece3d-toggle" type="button" data-piece3d-dims aria-pressed="true">Cotas</button></div></div>`;
+  const modes = MODE_BUTTONS.map(([key, text]) =>
+    `<button class="icon-btn" type="button" data-mode="${key}" aria-pressed="${key === "edges"}">${text}</button>`).join("");
+  slot.innerHTML = `<div class="piece3d"><div class="piece3d-stage" role="img"></div><p class="piece3d-caption"></p><p class="piece3d-note"></p><div class="piece3d-actions" role="group" aria-label="Controles da peça 3D"><div class="piece3d-group" role="group" aria-label="Vistas da peça">${views}<button class="icon-btn" type="button" data-reset-view>Resetar</button></div><div class="piece3d-group" role="group" aria-label="Modo de exibição">${modes}<button class="icon-btn piece3d-toggle" type="button" data-piece3d-dims aria-pressed="true">Cotas</button></div></div></div>`;
   const root = slot.querySelector(".piece3d");
   return {
     root,
@@ -532,6 +570,7 @@ function buildMarkup(slot) {
     caption: root.querySelector(".piece3d-caption"),
     note: root.querySelector(".piece3d-note"),
     actions: root.querySelector(".piece3d-actions"),
+    resetViewBtn: root.querySelector("[data-reset-view]"),
     dimsToggle: root.querySelector("[data-piece3d-dims]"),
   };
 }
@@ -540,6 +579,13 @@ function markView(state, key) {
   state.view = key;
   state.actions.querySelectorAll("[data-view]").forEach((button) => {
     button.setAttribute("aria-pressed", String(button.dataset.view === key));
+  });
+}
+
+function markMode(state, mode) {
+  state.displayMode = mode;
+  state.actions.querySelectorAll("[data-mode]").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
   });
 }
 
@@ -569,10 +615,11 @@ async function activate3d(slot, state) {
   const token = state.token;
   try {
     const libs = await loadThree();
-    if (token !== state.token || !slot.isConnected) return;
+    if (token !== state.token || !slot.isConnected || !slot.contains(state.root)) return;
     disposeDetached();
     const viewer = createViewer(slot, state.stage, libs);
     viewer.showDims = state.showDims;
+    viewer.displayMode = state.displayMode;
     viewer.onUserMove = () => markView(state, null);
     state.viewer = viewer;
     liveViewers.add(viewer);
@@ -583,17 +630,18 @@ async function activate3d(slot, state) {
     viewer.resize();
     viewer.setSection(state.section);
     markView(state, "perspective");
+    markMode(state, viewer.displayMode);
   } catch (error) {
     if (token === state.token) state.failed = true;
   } finally {
-    state.loading = false;
+    if (token === state.token) state.loading = false;
   }
   if (token === state.token) updateNote(state);
 }
 
 export function showPiecePreview(slot, piece, { label = "" } = {}) {
   if (!slot) return;
-  const section = pieceSection(piece);
+  const section = piece ? pieceSection(piece) : null;
   let state = states.get(slot);
 
   if (!section) {
@@ -604,9 +652,9 @@ export function showPiecePreview(slot, piece, { label = "" } = {}) {
   }
 
   if (!state || !slot.contains(state.root)) {
-    if (state) disposeViewer(state.viewer);
+    if (state) disposePiecePreview(slot);
     state = {
-      token: 0, viewer: null, failed: false, loading: false, poster: null, view: "perspective", showDims: true,
+      token: 0, viewer: null, failed: false, loading: false, poster: null, view: "perspective", displayMode: "edges", showDims: true,
       ...buildMarkup(slot),
     };
     states.set(slot, state);
@@ -623,6 +671,20 @@ export function showPiecePreview(slot, piece, { label = "" } = {}) {
       markView(state, button.dataset.view);
     };
   });
+  if (state.resetViewBtn) {
+    state.resetViewBtn.onclick = () => {
+      if (!state.viewer) return;
+      state.viewer.resetView("perspective");
+      markView(state, "perspective");
+    };
+  }
+  state.actions.querySelectorAll("[data-mode]").forEach((button) => {
+    button.onclick = () => {
+      const mode = button.dataset.mode;
+      markMode(state, mode);
+      state.viewer?.setDisplayMode(mode);
+    };
+  });
   state.dimsToggle.onclick = () => {
     state.showDims = !state.showDims;
     state.dimsToggle.setAttribute("aria-pressed", String(state.showDims));
@@ -636,6 +698,7 @@ export function showPiecePreview(slot, piece, { label = "" } = {}) {
     if (!state.poster) {
       state.poster = document.createElement("div");
       state.poster.className = "piece3d-poster";
+      state.poster.setAttribute("aria-hidden", "true");
       state.poster.style.cssText = "width:100%;height:100%";
       state.stage.appendChild(state.poster);
     }
@@ -673,7 +736,7 @@ export function openPiece3dModal(piece, { title = "Peça", subtitle = "", return
       event.stopPropagation();
       closeModal();
     } else if (event.key === "Tab") {
-      const items = [...element.querySelectorAll("button:not([hidden])")].filter((el) => el.offsetParent !== null);
+      const items = [...element.querySelectorAll("button:not([hidden]):not([disabled])")].filter((el) => el.offsetParent !== null);
       if (!items.length) return;
       const first = items[0];
       const last = items[items.length - 1];

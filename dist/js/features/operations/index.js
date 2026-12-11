@@ -114,7 +114,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       </section>
       <div class="toolbar operations-toolbar" id="operationsMetricsToolbar">
         <h2 id="operationsSectionHeading">Indicadores</h2>
-        <div class="actions"><button class="btn primary" id="operationsNew" type="button">Novo pedido</button></div>
+        <div class="actions"><a class="btn" id="operationsCatalog3d" href="catalogo-3d.html" hidden>Catálogo 3D (1:1)</a><button class="btn primary" id="operationsNew" type="button">Novo pedido</button></div>
       </div>
       <div class="metric-grid" id="operationsMetrics">
         <div class="card metric-card"><small>Obras ativas</small><strong id="operationsWorksMetric">—</strong></div>
@@ -164,17 +164,17 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       if (event.target.id === "orderWorkId") syncOrderClientHelp();
       if (event.target.id === "registrationWorkMode") updateRegistrationWorkMode();
       if (event.target.id === "registrationExistingWorkId") syncRegistrationExistingWork();
-      if (event.target.id === "registrationPieceKind") { updateRegistrationMoldFields(); updateRegistrationPieceName(); }
+      if (event.target.id === "registrationPieceKind") { updateRegistrationMoldFields(); updateRegistrationMetrics({ preview: false }); }
       if (event.target.matches("[data-item-piece]") && $("orderProjectSections")) refreshOrderProjectSections();
-      if (event.target.id === "pieceKind") { updatePieceMoldFields(); updatePieceMetrics(); updatePieceName(); }
+      if (event.target.id === "pieceKind") { updatePieceMoldFields(); updatePieceMetrics({ preview: false }); updatePieceName(); }
       if (event.target.id === "pieceMoldPair") syncPieceMoldPair();
       if (event.target.id === "projectOrderId") refreshProjectSectionsForOrder();
     });
     $("operationsModalBody").addEventListener("input", (event) => {
       if (event.target.matches("[data-channel-value]")) { refreshChannelMetrics(event.target.dataset.channelValue); return; }
-      if (["dimensionXcm", "dimensionYcm", "dimensionZcm"].includes(event.target.id)) { updatePieceMetrics(); updatePieceName(); }
+      if (["dimensionXcm", "dimensionYcm", "dimensionZcm"].includes(event.target.id)) { updatePieceMetrics({ preview: false }); updatePieceName(); }
       if (["registrationDimensionX", "registrationDimensionY", "registrationDimensionZ"].includes(event.target.id)) {
-        updateRegistrationMetrics();
+        updateRegistrationMetrics({ preview: false });
         updateRegistrationPositionHint();
         updateRegistrationPieceName();
       }
@@ -221,6 +221,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const labels = { works: "Nova obra", orders: "Novo pedido", engineering: "Novo pedido", projects: "Novo projeto", produzir: "Produção", pieces: "Nova peça", molds: "Nova forma", positions: "Gerenciar posições" };
     $("operationsNew").textContent = labels[state.tab] || "Novo pedido";
     $("operationsNew").hidden = ["engineering", "produzir", "positions"].includes(state.tab);
+    $("operationsCatalog3d").hidden = state.tab !== "pieces";
   }
 
   function metric(id, value) { $(id).textContent = String(value); }
@@ -290,10 +291,15 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
   function pieceDimensionDetail(piece) {
     if (!piece) return "";
     if (piece.piece_dimensions || piece.dimensions_label) return piece.piece_dimensions || piece.dimensions_label;
-    const x = Number(piece.dimension_x_cm ?? piece.dimensionXcm);
-    const y = Number(piece.dimension_y_cm ?? piece.dimensionYcm);
-    const z = Number(piece.dimension_z_cm ?? piece.dimensionZcm);
-    if (![x, y, z].every((value) => Number.isFinite(value) && value > 0)) return piece.dimensions || "";
+    const g = piece.custom_fields?.channelGeometry || piece.channelGeometry;
+    const positive = (value) => {
+      const n = Number(value);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    };
+    const x = positive(piece.dimension_x_cm ?? piece.dimensionXcm) ?? (g ? positive(g.outerTopWidthCm || Number(g.outerRadiusCm) * 2) : null);
+    const y = positive(piece.dimension_y_cm ?? piece.dimensionYcm) ?? (g ? positive(g.lengthCm) : null);
+    const z = positive(piece.dimension_z_cm ?? piece.dimensionZcm) ?? (g ? positive(g.outerHeightCm || g.outerRadiusCm) : null);
+    if (![x, y, z].every((value) => value != null)) return piece.dimensions || "";
     const values = [x, y, z].map((value) => formatNumber(value, 3));
     return String(piece.piece_kind || piece.pieceKind || "").toLowerCase() === "placa"
       ? "Largura " + values[0] + " cm · altura " + values[1] + " cm · espessura " + values[2] + " cm"
@@ -923,22 +929,22 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     return null;
   }
 
-  function updateRegistrationPieceName() {
-    if ($("registrationPieceKind")?.value === "calha") { refreshChannelMetrics("registration"); return; }
+  function updateRegistrationPieceName({ preview = true } = {}) {
+    if ($("registrationPieceKind")?.value === "calha") { if (preview) refreshChannelMetrics("registration"); return; }
     const field = $("registrationPieceName");
     if (!field) return;
     const kind = $("registrationPieceKind")?.value;
-    const x = Number($("registrationDimensionX")?.value);
-    const y = Number($("registrationDimensionY")?.value);
-    const z = Number($("registrationDimensionZ")?.value);
+    const x = Number(String($("registrationDimensionX")?.value || "").replace(",", "."));
+    const y = Number(String($("registrationDimensionY")?.value || "").replace(",", "."));
+    const z = Number(String($("registrationDimensionZ")?.value || "").replace(",", "."));
     field.value = kind && [x, y, z].every((value) => Number.isFinite(value) && value > 0)
       ? pieceDisplayName({ piece_kind: kind, dimensionXcm: x, dimensionYcm: y, dimensionZcm: z })
       : "";
-    refreshPiecePreview("registration");
+    if (preview) refreshPiecePreview("registration");
   }
   function updateRegistrationMoldFields() {
     const kind = $("registrationPieceKind")?.value;
-    toggleChannelMode("registration",kind === "calha");
+    toggleChannelMode("registration", kind === "calha", { refresh: false });
     const isPlate = kind === "placa";
     const labels = {
       registrationDimensionX: isPlate ? "Largura (cm) · PLACA" : kind === "braco" ? "Base (cm) · BRAÇO" : "Base (cm)",
@@ -958,16 +964,16 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     if (hint) hint.textContent = "Informe as medidas e a quantidade. O prazo considera a capacidade do calendário e as etapas de produção da peça.";
   }
 
-  function updateRegistrationMetrics() {
-    if ($("registrationPieceKind")?.value === "calha") { refreshChannelMetrics("registration"); return; }
-    const x = Number($("registrationDimensionX")?.value);
-    const y = Number($("registrationDimensionY")?.value);
-    const z = Number($("registrationDimensionZ")?.value);
+  function updateRegistrationMetrics({ preview = true } = {}) {
+    if ($("registrationPieceKind")?.value === "calha") { if (preview) refreshChannelMetrics("registration"); return; }
+    const x = Number(String($("registrationDimensionX")?.value || "").replace(",", "."));
+    const y = Number(String($("registrationDimensionY")?.value || "").replace(",", "."));
+    const z = Number(String($("registrationDimensionZ")?.value || "").replace(",", "."));
     const valid = [x, y, z].every((value) => Number.isFinite(value) && value > 0);
     const volumeCm3 = valid ? x * y * z : null;
     $("registrationVolumeM3").textContent = valid ? formatNumber(volumeCm3 / 1_000_000, 6) : "—";
     $("registrationWeightKg").textContent = valid ? formatNumber(volumeCm3 * 2.5 / 1000, 3) : "—";
-    refreshPiecePreview("registration");
+    if (preview) refreshPiecePreview("registration");
   }
   function ensureStage4() {
     if (state.supportsStage4) return true;
@@ -1214,7 +1220,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     </div>`;
     openModal(piece ? "Editar peça" : "Nova peça", "Para placa, informe largura, altura e espessura em centímetros. Volume e peso seguem o cálculo automático existente.", body, "piece", piece);
     updatePieceMoldFields();
-    updatePieceMetrics();
+    updatePieceMetrics({ preview: false });
     updatePieceName();
   }
 
@@ -1226,7 +1232,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       Object.entries(CHANNEL_FIELDS).map(([key,label])=>inputField(prefix+'Channel_'+key,label,geometry[key]??'', 'number',{min:key.includes('Bottom')?0:0.001,step:'0.001',required:true})).join('')+
       '<div class="ops-form-hint full" id="'+prefix+'ChannelHelp">Seção constante: área externa menos o vão interno, multiplicada pelo comprimento. Medidas em centímetros; volume em m³. Para seção especial, informe a área líquida do desenho.</div></div>';
   }
-  function updateChannelPanel(prefix) {
+  function updateChannelPanel(prefix, { refresh = true } = {}) {
     const panel=$(prefix+'ChannelPanel'); if(!panel)return;
     const profile=$(prefix+'ChannelProfile'); profile.dataset.channelProfile=prefix;
     const keys=channelFieldKeys(profile.value);
@@ -1236,18 +1242,18 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       field.dataset.channelValue=prefix;
     }
     profile.disabled=panel.hidden;
-    refreshChannelMetrics(prefix);
+    if (refresh) refreshChannelMetrics(prefix);
   }
   function readChannelGeometry(prefix) {
     const profile=$(prefix+'ChannelProfile').value;
     return normalizeChannelGeometry(Object.fromEntries([['profile',profile],...channelFieldKeys(profile).map(key=>[key,$(prefix+'Channel_'+key).value])]));
   }
-  function toggleChannelMode(prefix, enabled) {
+  function toggleChannelMode(prefix, enabled, { refresh = true } = {}) {
     const panel=$(prefix+'ChannelPanel'); if(!panel)return;
     panel.hidden=!enabled;
     const ids=prefix==='registration'?['registrationDimensionX','registrationDimensionY','registrationDimensionZ']:['dimensionXcm','dimensionYcm','dimensionZcm'];
     for(const id of ids){const field=$(id);if(!field)continue;field.closest('.field').hidden=enabled;field.required=!enabled;}
-    updateChannelPanel(prefix);
+    updateChannelPanel(prefix, { refresh });
   }
   function updateMoldChannelFields() {
     const isChannel=$("moldFormKind")?.value==='calha';
@@ -1354,7 +1360,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
 
   function updatePieceMoldFields() {
     const kind = $("pieceKind")?.value;
-    toggleChannelMode("piece",kind === "calha");
+    toggleChannelMode("piece", kind === "calha", { refresh: false });
     const dimensionLabels = {
       dimensionXcm: kind === "placa" ? "Largura (cm)" : kind === "braco" ? "Base (cm) · BRAÇO" : "Base (cm)",
       dimensionYcm: kind === "placa" ? "Altura (cm)" : "Comprimento (cm)",
@@ -1392,21 +1398,21 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     syncPieceMoldPair();
   }
 
-  function updatePieceName() {
-    if ($("pieceKind")?.value === "calha") { refreshChannelMetrics("piece"); return; }
+  function updatePieceName({ preview = true } = {}) {
+    if ($("pieceKind")?.value === "calha") { if (preview) refreshChannelMetrics("piece"); return; }
     const field = $("name");
     if (!field) return;
     const kind = $("pieceKind")?.value;
-    const x = Number($("dimensionXcm")?.value);
-    const y = Number($("dimensionYcm")?.value);
-    const z = Number($("dimensionZcm")?.value);
+    const x = Number(String($("dimensionXcm")?.value || "").replace(",", "."));
+    const y = Number(String($("dimensionYcm")?.value || "").replace(",", "."));
+    const z = Number(String($("dimensionZcm")?.value || "").replace(",", "."));
     field.value = kind && [x, y, z].every((value) => Number.isFinite(value) && value > 0)
       ? pieceDisplayName({ piece_kind: kind, dimensionXcm: x, dimensionYcm: y, dimensionZcm: z })
       : "";
-    refreshPiecePreview("piece");
+    if (preview) refreshPiecePreview("piece");
   }
-  function updatePieceMetrics() {
-    if ($("pieceKind")?.value === "calha") { refreshChannelMetrics("piece"); return; }
+  function updatePieceMetrics({ preview = true } = {}) {
+    if ($("pieceKind")?.value === "calha") { if (preview) refreshChannelMetrics("piece"); return; }
     const x = Number(String($("dimensionXcm")?.value || "").replace(",", "."));
     const y = Number(String($("dimensionYcm")?.value || "").replace(",", "."));
     const z = Number(String($("dimensionZcm")?.value || "").replace(",", "."));
@@ -1416,7 +1422,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const weightKg = valid ? volumeCm3 * 2.5 / 1000 : null;
     $("pieceVolumeM3").textContent = valid ? formatNumber(volumeM3, 6) : "—";
     $("pieceWeightKg").textContent = valid ? formatNumber(weightKg, 3) : "—";
-    refreshPiecePreview("piece");
+    if (preview) refreshPiecePreview("piece");
   }
 
   // Preparação e alocação de recursos ligados a moldes e pedidos.
@@ -1822,9 +1828,9 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         if (field) field.value = "";
       }
       $("registrationQuantity").value = "1";
-      updateRegistrationMetrics();
+      updateRegistrationMetrics({ preview: false });
       updateRegistrationPositionHint();
-      updateRegistrationPieceName();
+      updateRegistrationPieceName({ preview: false });
       refreshPiecePreview("registration", { empty: true });
       $("registrationPieceName").focus();
       await refreshData(true);
@@ -1915,7 +1921,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
           save.disabled = false;
           save.textContent = "Concluir por agora";
           updateRegistrationMoldFields();
-          updateRegistrationMetrics();
+          updateRegistrationMetrics({ preview: false });
           $("registrationPieceName").focus();
           return;
         }

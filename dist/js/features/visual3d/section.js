@@ -31,6 +31,12 @@ function positive(value) {
   return Number.isFinite(number) && number > 0 ? number : null;
 }
 
+function nonNegative(value) {
+  if (value === null || value === undefined || String(value).trim() === "") return null;
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 0 ? number : null;
+}
+
 function rectangle(width, height) {
   const half = width / 2;
   return [[-half, 0], [half, 0], [half, height], [-half, height]];
@@ -97,6 +103,8 @@ function channelSection(geometry) {
   const outerHeight = positive(g.outerHeightCm);
   if (!outerTop || !outerHeight) return null;
   if (g.profile === "personalizada") {
+    const netArea = positive(g.netAreaCm2);
+    if (!netArea || netArea > outerTop * outerHeight) return null;
     return { outline: rectangle(outerTop, outerHeight), length, width: outerTop, height: outerHeight, approximate: true };
   }
   const innerTop = positive(g.innerTopWidthCm);
@@ -108,9 +116,12 @@ function channelSection(geometry) {
   } else if (g.profile === "v") {
     outline = openTrapezoid(outerTop, 0, outerHeight, innerTop, 0, innerHeight);
   } else if (g.profile === "trapezoidal") {
-    const outerBottom = Number(g.outerBottomWidthCm);
-    const innerBottom = Number(g.innerBottomWidthCm);
-    if (!Number.isFinite(outerBottom) || !Number.isFinite(innerBottom) || outerBottom < 0 || innerBottom < 0) return null;
+    const outerBottom = nonNegative(g.outerBottomWidthCm);
+    const innerBottom = nonNegative(g.innerBottomWidthCm);
+    if (outerBottom === null || innerBottom === null) return null;
+    if (outerBottom > outerTop || innerBottom > innerTop) return null;
+    const outerAtInnerBottom = outerTop + ((outerBottom - outerTop) * innerHeight) / outerHeight;
+    if (innerBottom >= outerAtInnerBottom) return null;
     outline = openTrapezoid(outerTop, outerBottom, outerHeight, innerTop, innerBottom, innerHeight);
   } else if (g.profile === "u_retangular") {
     outline = openTrapezoid(outerTop, outerTop, outerHeight, innerTop, innerTop, innerHeight);
@@ -140,6 +151,7 @@ function armSection(x, y, z) {
  * faltar medida. O braço traz também sideOutline e holes.
  */
 export function pieceSection(piece = {}) {
+  if (!piece || typeof piece !== "object") return null;
   const kind = String(piece.piece_kind ?? piece.pieceKind ?? piece.kind ?? "").toLowerCase();
   if (kind === "calha") {
     const section = channelSection(piece.custom_fields?.channelGeometry ?? piece.channelGeometry ?? piece.channel_geometry);

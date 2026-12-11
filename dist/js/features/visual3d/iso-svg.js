@@ -33,11 +33,15 @@ function signedArea(points) {
 
 // Luz vinda de cima, um pouco da direita: tons de concreto por orientação.
 const LIGHT = [0.35, 0.55, 0.76];
-function shade(normal, base = [197, 203, 209]) {
+function shadeFactor(normal) {
   const length = Math.hypot(...normal) || 1;
   const lambert = Math.max(0, (normal[0] * LIGHT[0] + normal[1] * LIGHT[1] + normal[2] * LIGHT[2]) / length);
-  const factor = 0.62 + 0.38 * lambert;
-  return `rgb(${base.map((channel) => Math.round(channel * factor)).join(",")})`;
+  return 0.62 + 0.38 * lambert;
+}
+
+function shade(normal) {
+  const pct = Math.round(shadeFactor(normal) * 100);
+  return `color-mix(in srgb, var(--piece3d-concrete, #b9c0c7) ${pct}%, #000)`;
 }
 
 /**
@@ -84,11 +88,12 @@ export function sectionIsoSvg(section, { title = "", className = "piece3d-iso" }
       .map(face => ({...face, points: face.points.map(([x,y,z]) => [y,x,z]), normal:[face.normal[1],face.normal[0],face.normal[2]]}))
     : prismFaces(section.outline, drawnLength);
   const all = faces.flatMap((face) => face.points.map(isoPoint));
+  if (!all.length) return "";
   const stroke = Math.max(section.width, section.height, drawnLength) / 260;
   const polygons = faces.map((face) => `<polygon points="${polygonPoints(face.points)}" fill="${shade(face.normal)}" />`).join("");
   const label = title ? `<title>${escapeXml(title)}</title>` : "";
   const broken = drawnLength < section.length ? ' data-shortened="true"' : "";
-  return `<svg class="${className}" viewBox="${viewBoxFor(all, sectionSize * 0.25)}" role="img" aria-label="${escapeXml(title || "Vista isométrica da peça")}"${broken} xmlns="http://www.w3.org/2000/svg">${label}<g stroke="#31475a" stroke-width="${round(stroke)}" stroke-linejoin="round">${polygons}</g></svg>`;
+  return `<svg class="${className}" viewBox="${viewBoxFor(all, sectionSize * 0.25)}" role="img" aria-label="${escapeXml(title || "Vista isométrica da peça")}"${broken} xmlns="http://www.w3.org/2000/svg">${label}<g stroke="var(--piece3d-edge, #3f566a)" stroke-width="${round(stroke)}" stroke-linejoin="round">${polygons}</g></svg>`;
 }
 
 /** As três faces visíveis de uma caixa alinhada aos eixos (topo, +x, +y). */
