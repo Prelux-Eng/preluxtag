@@ -8,6 +8,7 @@ import { nextProductionStep, productionReversal } from "../../domain/production-
 import { showPiecePreview, disposePiecePreview, openPiece3dModal } from "../visual3d/piece-viewer.js";
 import { productionLineSvg } from "../visual3d/production-line.js";
 import { pieceSection } from "../visual3d/section.js";
+import { installScrollStrips, refreshScrollStrips, scrollStripArrowsHtml } from "../../core/scroll-strip.js";
 
 export function initializeOperations({ operationsRepository, listPieceMoldOptions, navigate }) {
   const $ = (id) => document.getElementById(id);
@@ -630,8 +631,9 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const pending = unscheduled.length
       ? `<p class="operations-help">${unscheduled.length} unidade(s) sem etapa pendente reconhecida. Use a visão Lista para conferir.</p>`
       : "";
+    // Quando as colunas não cabem, o quadro rola para os lados com setas (scroll-strip.js).
     return units.length
-      ? `<div class="production-board">${columnHtml}${readyHtml}</div>${pending}`
+      ? `<div class="production-board-strip scroll-strip"><div class="production-board-arrows">${scrollStripArrowsHtml()}</div><div class="production-board scroll-strip-track">${columnHtml}${readyHtml}</div></div>${pending}`
       : `<p class="production-empty production-empty-all">Nenhuma unidade programada. Confirme um pedido no Planejamento para iniciar a produção.</p>`;
   }
 
@@ -652,6 +654,8 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
   function renderProduction(filter) {
     const { orders, units } = productionUnitsFiltered(filter);
     $("operationsTable").innerHTML = productionHeader() + productionBodyHtml(orders, units);
+    installScrollStrips();
+    refreshScrollStrips($("operationsTable"));
     $("operationsTable").querySelectorAll("[data-production-view]").forEach((button) => {
       button.addEventListener("click", () => {
         if (state.productionView === button.dataset.productionView) return;
@@ -2384,6 +2388,8 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         <div class="order-tabs" role="tablist" aria-label="Seções do pedido">${tabs}</div>
         <div class="order-panel" id="orderPanel" role="tabpanel" aria-labelledby="orderTab-${state.orderTab}" tabindex="0">${panels[state.orderTab]()}</div>
       </section>`;
+    installScrollStrips();
+    refreshScrollStrips(host);
     if (activeId) $(activeId)?.focus({ preventScroll: true });
   }
 
