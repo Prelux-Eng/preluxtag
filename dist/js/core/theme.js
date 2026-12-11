@@ -23,8 +23,9 @@ function applyTheme(theme, toggle) {
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute("content", THEME_COLORS[theme]);
   if (toggle) {
+    // O texto do botão diz a ação ("Tema claro" no tema escuro). Por isso não há
+    // aria-pressed: "Tema claro, pressionado" seria lido como o tema atual.
     const dark = theme === "dark";
-    toggle.setAttribute("aria-pressed", String(dark));
     toggle.title = dark ? "Voltar ao tema claro" : "Alternar para o tema escuro";
     const label = toggle.querySelector(".theme-toggle-label");
     if (label) label.textContent = dark ? "Tema claro" : "Tema escuro";

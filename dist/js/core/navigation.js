@@ -2,13 +2,20 @@
  * Navega entre Pedidos, Produzir, Planejamento, Engenharia, Projetos, Cadastros e Etiquetas.
  * Pedidos, Produzir, Engenharia, Projetos e Cadastros compartilham o módulo de operações.
  * O topo mostra o grupo da página (ou o caminho "Pedidos › número" na página do pedido).
+ * Em telas estreitas o menu vira uma faixa que rola para os lados (scroll-strip.js),
+ * e a aba aberta é trazida para o centro dela.
  */
+import { installScrollStrips, refreshScrollStrips, revealInScrollStrip } from "./scroll-strip.js";
+
 export function initializeNavigation() {
   const tabs = [...document.querySelectorAll(".nav [role=tab][data-view]")];
   const tabList = tabs[0]?.closest("[role=tablist]");
   const compactNavigation = window.matchMedia("(max-width: 1100px)");
+  installScrollStrips();
   const updateOrientation = () => {
     tabList?.setAttribute("aria-orientation", compactNavigation.matches ? "horizontal" : "vertical");
+    refreshScrollStrips(tabList?.closest(".sidebar") || document);
+    revealInScrollStrip(tabs.find((tab) => tab.classList.contains("active")), { animate: false });
   };
   const operationsPanel = document.getElementById("operationsView");
   const operationStages = {
@@ -87,6 +94,7 @@ export function initializeNavigation() {
     new Set(Object.values(panels)).forEach((panel) => { panel.hidden = panel !== selectedPanel; });
     const title = pageTitles[view];
     const selectedTab = tabs.find((tab) => tab.dataset.view === view);
+    revealInScrollStrip(selectedTab);
     selectedPanel.setAttribute("aria-labelledby", selectedTab.id);
     selectedPanel.setAttribute("aria-label", title);
     currentView = view;
