@@ -107,6 +107,8 @@ A confirmação é chamada pela Edge Function `confirm-production-plan`. A rota 
 
 ## Alterações na branch de planejamento por peças
 
+A correção de conclusão usa as relações existentes entre `orders`, `production_orders` e `production_order_steps`, sem criar tabelas. `audit_logs.entity_id` identifica a etapa (sem FK para manter histórico após exclusões); `step_completed` guarda antes/depois da conclusão e `completion_reverted` guarda responsável declarado, motivo e unidades afetadas. `production_labels`, `production_label_versions` e `production_label_print_events` são preservados durante a reabertura. As etiquetas só ficam disponíveis novamente quando o pedido volta a estar concluído com todas as peças prontas.
+
 `production_orders.preparation_group_key` identifica unidades com preparação compartilhada dentro do pedido. A primeira unidade carrega a etapa, transferida para outra unidade do grupo caso seja retirada. Novos planos criam unidades, etapas e resumos diários, sem criar `allocations`; as relações físicas anteriores ficam preservadas para histórico.
 
 `production_capacity_events` guarda `source_unit_id` (chave, sem FK para a unidade removida), `organization_id` (FK para organização), `scheduled_date`, `production_minutes_snapshot` e `created_at`. Sua finalidade é conservar minutos já concretados após retirada/cascata, com RLS e acesso apenas pelo servidor. A consulta evita duplicação com unidades ativas e eventos históricos de formas.

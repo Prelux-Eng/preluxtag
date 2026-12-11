@@ -343,7 +343,12 @@ async function readOperationsData(db: any, organizationId: string) {
         piece_dimensions: piece ? formatPieceDetails(piece) : "",
         steps: (productionStepsByUnit.get(unit.id) || []).sort((a, b) => a.sequence - b.sequence) };
     }) : [],
-    productionLabels: (labelsResult.data || []).map((label: any) => {
+    // O histórico permanece no banco; pedidos reabertos não oferecem etiquetas.
+    productionLabels: (labelsResult.data || []).filter((label: any) =>
+      (ordersResult.data || []).some((order: any) => order.id === label.order_id &&
+        ["concluido", "entregue"].includes(order.status)) &&
+      productionUnitById.get(label.production_order_id)?.status === "pronta"
+    ).map((label: any) => {
       const unit: any = productionUnitById.get(label.production_order_id);
       const item: any = orderItemById.get(unit?.order_item_id);
       const piece: any = pieceById.get(item?.piece_type_id);
@@ -897,6 +902,20 @@ async function handler(request: Request) {
         p_org_id: organizationId, p_step_id: stepId,
       });
       if (error) throwDbError(error, "Não foi possível concluir a etapa de produção.");
+      return json({ ok: true, production: data });
+    }
+
+    if (action === "reopen_production_step") {
+      const stepId = textValue(input.stepId, "a etapa", 80, true);
+      const expectedEndAt = textValue(input.expectedEndAt, "a conclusão original da etapa", 80, true);
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(stepId) ||
+        !Number.isFinite(Date.parse(expectedEndAt))) throw badRequest("Etapa ou data de conclusão inválida.");
+      const { data, error } = await db.rpc("reopen_production_step", {
+        p_org_id: organizationId, p_step_id: stepId, p_expected_end_at: expectedEndAt,
+        p_reason: textValue(input.reason, "o motivo da correção", 1000, true),
+        p_actor_label: textValue(input.responsible, "o responsável pela correção", 120, true),
+      });
+      if (error) throwDbError(error, "Não foi possível desfazer a conclusão da etapa.");
       return json({ ok: true, production: data });
     }
 
