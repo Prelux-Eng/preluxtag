@@ -797,8 +797,6 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     if (state.tab === "molds") return openMoldForm();
   }
 
-  function nextOrderPreview() { return "Gerado ao salvar (10 dígitos)"; }
-
   function registrationWizardBody() {
     return `<section class="ops-registration-step" data-registration-step="1">
       <div class="ops-registration-progress"><strong>Etapa 1 · Dados recebidos</strong><span>Salve o pedido primeiro; os itens podem ser incluídos em seguida.</span></div>
@@ -820,7 +818,6 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         ${inputField("registrationStartDate", "Data de início", today(), "date", { required: true })}
         <div class="ops-form-hint full" id="registrationDeadlineIntro">O prazo será calculado automaticamente depois que as peças e quantidades forem informadas, considerando a capacidade, a concretagem, a cura, o acabamento e a preparação por tipo e seção.</div>
         ${textareaField("registrationOrderObservations", "Observações do pedido")}
-        <div class="field"><label>Número do pedido</label><input class="input" id="registrationOrderPreview" value="${escapeHtml(nextOrderPreview())}" readonly /><span class="form-help">O banco gera um número aleatório de 10 dígitos ao salvar.</span></div>
         <div class="ops-form-hint full" id="registrationWorkMatch" aria-live="polite">A nova obra recebe um número de 6 dígitos ao salvar.</div>
       </div>
     </section>
@@ -829,8 +826,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       <div class="ops-form-hint full" id="registrationDeadlineSummary" aria-live="polite">O prazo será calculado após salvar as peças e suas quantidades.</div>
       <div class="ops-registration-items" id="registrationSavedItemsList" aria-live="polite"><p>Nenhum item incluído ainda.</p></div>
       <div class="ops-form-grid">
-        ${inputField("registrationPieceName", "Identificação automática", "", "text", { readonly: true })}
-        <div class="ops-form-hint full">O nome é montado automaticamente com o tipo e as dimensões informadas.</div>
+        <input type="hidden" id="registrationPieceName" name="registrationPieceName" value="" />
         ${selectField("registrationPieceKind", "Tipo de peça", "", [["braco", "Braço"], ["pilar", "Pilar"], ["viga", "Viga"], ["calha", "Calha"], ...(state.supportsFabio2 ? [["placa", "Placa"]] : [])], { required: true, placeholder: "Selecione o tipo" })}
         ${channelFields("registration")}
         ${inputField("registrationQuantity", "Quantidade do pedido", "1", "number", { min: 1, step: 1, required: true })}
@@ -1050,8 +1046,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const projectSections = engineeringProject?.sections || [];
     const projectEditor = engineeringProject ? `<div class="field full"><label>Distribuição por seções <span>salva junto com o pedido</span></label><p class="ops-form-hint">Ajuste as seções nesta mesma gravação sempre que alterar tipos ou quantidades dos itens.</p><div class="ops-project-sections" id="orderProjectSections">${projectSections.map((section, index) => projectSectionCard(order, section, index)).join("")}</div><div class="ops-inline-actions"><button class="btn" type="button" id="addOrderProjectSection">Adicionar seção</button></div></div>` : "";
     const body = `<div class="ops-form-grid">
-      ${inputField("orderNumber", "Número do pedido", order?.order_number || "", "text", { optional: true, readonly: true, placeholder: order?.order_number ? "" : "Gerado automaticamente ao salvar" })}
-      <div class="ops-form-hint full">O número é criado automaticamente pelo sistema e não pode ser alterado.</div>
+      <input type="hidden" id="orderNumber" name="orderNumber" value="${escapeHtml(order?.order_number || "")}" />
       ${selectField("orderWorkId", "Obra", order?.work_id || "", workOptions, { optional: true, placeholder: "Pedido sem obra vinculada" })}
       ${inputField("clientName", order?.work_id ? "Cliente da obra" : order ? "Cliente (pedido sem obra)" : "Cliente (quando não houver obra)", order?.client_name || "", "text", { required: true, placeholder: "Nome do cliente" })}
       <div class="ops-form-hint full" id="orderClientHelp">Ao escolher uma obra, o pedido usa automaticamente o cliente cadastrado nela.</div>
@@ -1203,8 +1198,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const dimensionYLabel = isPlate ? "Altura (cm)" : "Comprimento (cm)";
     const dimensionZLabel = isPlate ? "Espessura (cm)" : "Altura (cm)";
     const body = `<div class="ops-form-grid">
-      <div class="ops-form-hint full">${piece ? `Peça ${escapeHtml(pieceDisplayName(piece))}.` : "A identificação é montada pelo tipo e pelas dimensões da peça."}</div>
-      ${inputField("name", "Identificação automática", piece ? pieceDisplayName(piece) : "", "text", { readonly: true })}
+      <input type="hidden" id="name" name="name" value="${escapeHtml(piece ? pieceDisplayName(piece) : "")}" />
       ${selectField("pieceKind", "Tipo de peça", piece?.piece_kind || "", typeOptions, { required: true, placeholder: "Selecione braço, pilar, viga, placa ou calha" })}
       ${channelFields("piece", piece?.custom_fields?.channelGeometry)}
       ${inputField("dimensionXcm", dimensionXLabel, piece?.dimension_x_cm ?? "", "number", { min: 0.001, step: "0.001", required: true })}
@@ -1832,7 +1826,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       updateRegistrationPositionHint();
       updateRegistrationPieceName({ preview: false });
       refreshPiecePreview("registration", { empty: true });
-      $("registrationPieceName").focus();
+      $("registrationPieceKind")?.focus();
       await refreshData(true);
     } catch (error) {
       showModalError(error.message || "Não foi possível salvar o item.");
@@ -1922,7 +1916,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
           save.textContent = "Concluir por agora";
           updateRegistrationMoldFields();
           updateRegistrationMetrics({ preview: false });
-          $("registrationPieceName").focus();
+          $("registrationPieceKind")?.focus();
           return;
         }
         const count = JSON.parse(form.dataset.registrationSavedItems || "[]").length;
