@@ -17,7 +17,6 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
   // Abas da página do pedido (rota #/pedidos/<id>/<aba>).
   const orderTabs = [
     ["itens", "Itens"],
-    ["engenharia", "Engenharia"],
     ["projeto", "Projeto"],
     ["producao", "Produção"],
     ["planejamento", "Planejamento"],
@@ -28,7 +27,6 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
   ];
   const flowStages = [
     ["orders", "Pedido"],
-    ["engineering", "Engenharia"],
     ["projects", "Projeto"],
     ["produzir", "Produzir"],
   ];
@@ -226,7 +224,6 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const sectionHeadings = {
       works: "Obras",
       orders: "Indicadores",
-      engineering: "Análise de engenharia",
       projects: "Projetos",
       produzir: "Produção",
       pieces: "Tipos de peça",
@@ -236,9 +233,9 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     $("operationsSectionHeading").textContent = sectionHeadings[state.tab] || "Operação";
     $("operationsMetrics").hidden = !showOrderOverview || onOrderPage;
     $("operationsMetricsToolbar").hidden = onOrderPage;
-    const labels = { works: "Nova obra", orders: "Novo pedido", engineering: "Novo pedido", projects: "Novo projeto", produzir: "Produção", pieces: "Nova peça", molds: "Nova forma", positions: "Gerenciar posições" };
+    const labels = { works: "Nova obra", orders: "Novo pedido", projects: "Novo projeto", produzir: "Produção", pieces: "Nova peça", molds: "Nova forma", positions: "Gerenciar posições" };
     $("operationsNew").textContent = labels[state.tab] || "Novo pedido";
-    $("operationsNew").hidden = ["engineering", "produzir", "positions"].includes(state.tab);
+    $("operationsNew").hidden = ["produzir", "positions"].includes(state.tab);
     $("operationsCatalog3d").hidden = state.tab !== "pieces";
   }
 
@@ -420,13 +417,6 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         <td>${dateBR(order.start_date)}</td><td>${dateBR(order.requested_due_date)}</td><td>${badge(order.status)}</td>
         <td><div class="row-actions">${order.hasResourceAllocation ? '<span class="ops-badge warn" title="Os itens são preservados para manter o histórico das alocações.">Alocação registrada</span>' : actionButton("edit", order.id, "Editar")}${labeledOrders.has(order.id) ? actionButton("open-order-labels", order.id, "Etiquetas") : ""}${actionButton("delete-record", order.id, "Apagar")}</div></td>
       </tr>`).join("") : `<tr><td colspan="7" class="empty">Nenhum pedido encontrado.</td></tr>`;
-    } else if (state.tab === "engineering") {
-      $("operationsTable").innerHTML = tableHeader("Engenharia", "Confira os itens, medidas e tempos recebidos. O planejamento usa os parâmetros técnicos e a capacidade do calendário.", "Pesquisar pedido, cliente ou peça", ["Pedido", "Itens recebidos", "Tipos de peça", "Ações"]);
-      const rows = data.orders.filter((order) => `${order.order_number} ${order.client_name} ${order.work_name} ${order.items.map((item) => `${item.piece_name}`).join(" ")}`.toLocaleLowerCase().includes(filter));
-      $("operationsRows").innerHTML = rows.length ? rows.map((order) => {
-        const itemRows = engineeringItemsHtml(order);
-        return `<tr><td>${orderLink(order, "engenharia")}<span class="muted">${escapeHtml(order.client_name || order.work_name || "Cliente não informado")}</span></td><td>${itemRows}</td><td>${order.items.length ? `${order.items.length} tipo(s) de peça revisado(s)` : "Aguardando itens"}</td><td><div class="row-actions">${actionButton("edit", order.id, "Editar pedido")}</div></td></tr>`;
-      }).join("") : `<tr><td colspan="4" class="empty">Nenhum pedido encontrado para análise.</td></tr>`;
     } else if (state.tab === "projects") {
       if (!state.supportsFabio2) {
         $("operationsTable").innerHTML = `<div class="calendar-placeholder"><div><strong>Projetos de engenharia aguardam a Etapa 5</strong><p>A migração 009 habilita a divisão dos itens de cada pedido em seções do projeto.</p></div></div>`;
@@ -1547,7 +1537,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     }
     if (action === "edit") {
       if (state.tab === "works") return openWorkForm(data.works.find((item) => item.id === id));
-      if (state.tab === "orders" || state.tab === "engineering") return openOrderForm(data.orders.find((item) => item.id === id));
+      if (state.tab === "orders") return openOrderForm(data.orders.find((item) => item.id === id));
       if (state.tab === "pieces") {
         if (!ensureStage4()) return;
         return openPieceForm(data.pieceTypes.find((item) => item.id === id));
@@ -2250,13 +2240,6 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     return piece && pieceSection(piece) ? actionButton("view-3d", piece.id, "Ver 3D") : "";
   }
 
-  function engineeringItemsHtml(order) {
-    const compatibility = "Preparação compartilhada por tipo e seção · concretagem, cura e acabamento por unidade";
-    return order.items.map((item) =>
-      `<div><strong>${escapeHtml(pieceSummary(item))}</strong> × ${Number(item.quantity)} ${orderItemView3dButton(item)}<span class="muted">${escapeHtml(compatibility)}</span></div>`
-    ).join("") || "<span class=muted>Pedido sem itens cadastrados.</span>";
-  }
-
   function orderItemsPanel(order) {
     const rows = order.items.map((item) => {
       const volume = itemVolumeM3(item);
@@ -2264,12 +2247,6 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     }).join("");
     return `<div class="operations-list-head"><div><h3>Itens do pedido</h3><p>Peças, dimensões e quantidades pedidas.</p></div></div>
       <div class="table-wrap"><table class="operations-table"><thead><tr><th>Peça</th><th>Dimensões</th><th>Quantidade</th><th>Volume</th><th>Ações</th></tr></thead><tbody>${rows || `<tr><td colspan="5" class="empty">Pedido sem itens cadastrados.</td></tr>`}</tbody></table></div>`;
-  }
-
-  function orderEngineeringPanel(order) {
-    const allocated = order.hasResourceAllocation;
-    return `<div class="operations-list-head"><div><h3>Análise de engenharia</h3><p>Itens, medidas e tempos recebidos. O planejamento usa os parâmetros técnicos e a capacidade do calendário.</p></div>${allocated ? "" : `<div class="row-actions">${actionButton("edit", order.id, "Editar pedido")}</div>`}</div>
-      <div class="order-panel-body">${engineeringItemsHtml(order)}<p class="muted">${order.items.length ? `${order.items.length} tipo(s) de peça revisado(s)` : "Aguardando itens"}</p></div>`;
   }
 
   function orderProjectPanel(order) {
@@ -2374,7 +2351,6 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     ).join("");
     const panels = {
       itens: () => orderItemsPanel(order),
-      engenharia: () => orderEngineeringPanel(order),
       projeto: () => orderProjectPanel(order),
       producao: () => orderProductionPanel(order),
       planejamento: () => orderPlanningPanel(order, units),

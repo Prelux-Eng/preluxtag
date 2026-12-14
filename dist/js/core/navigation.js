@@ -20,7 +20,6 @@ export function initializeNavigation() {
   const operationsPanel = document.getElementById("operationsView");
   const operationStages = {
     pedidos: "orders",
-    engenharia: "engineering",
     projeto: "projects",
     produzir: "produzir",
     cadastros: "cadastros",
@@ -32,7 +31,6 @@ export function initializeNavigation() {
   };
   const pageTitles = {
     pedidos: "Pedidos",
-    engenharia: "Engenharia",
     projeto: "Projetos",
     produzir: "Produzir",
     planejamento: "Planejamento",
@@ -43,8 +41,7 @@ export function initializeNavigation() {
     pedidos: "Operação",
     produzir: "Operação",
     planejamento: "Operação",
-    engenharia: "Engenharia",
-    projeto: "Engenharia",
+    projeto: "Projetos",
     cadastros: "Cadastros",
     etiquetas: "Saída",
   };
