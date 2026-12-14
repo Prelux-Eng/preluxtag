@@ -17,7 +17,6 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
   // Abas da página do pedido (rota #/pedidos/<id>/<aba>).
   const orderTabs = [
     ["itens", "Itens"],
-    ["projeto", "Projeto"],
     ["producao", "Produção"],
     ["planejamento", "Planejamento"],
   ];
@@ -27,7 +26,6 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
   ];
   const flowStages = [
     ["orders", "Pedido"],
-    ["projects", "Projeto"],
     ["produzir", "Produzir"],
   ];
 
@@ -224,7 +222,6 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const sectionHeadings = {
       works: "Obras",
       orders: "Indicadores",
-      projects: "Projetos",
       produzir: "Produção",
       pieces: "Tipos de peça",
       molds: "Formas",
@@ -233,7 +230,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     $("operationsSectionHeading").textContent = sectionHeadings[state.tab] || "Operação";
     $("operationsMetrics").hidden = !showOrderOverview || onOrderPage;
     $("operationsMetricsToolbar").hidden = onOrderPage;
-    const labels = { works: "Nova obra", orders: "Novo pedido", projects: "Novo projeto", produzir: "Produção", pieces: "Nova peça", molds: "Nova forma", positions: "Gerenciar posições" };
+    const labels = { works: "Nova obra", orders: "Novo pedido", produzir: "Produção", pieces: "Nova peça", molds: "Nova forma", positions: "Gerenciar posições" };
     $("operationsNew").textContent = labels[state.tab] || "Novo pedido";
     $("operationsNew").hidden = ["produzir", "positions"].includes(state.tab);
     $("operationsCatalog3d").hidden = state.tab !== "pieces";
@@ -417,29 +414,6 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         <td>${dateBR(order.start_date)}</td><td>${dateBR(order.requested_due_date)}</td><td>${badge(order.status)}</td>
         <td><div class="row-actions">${order.hasResourceAllocation ? '<span class="ops-badge warn" title="Os itens são preservados para manter o histórico das alocações.">Alocação registrada</span>' : actionButton("edit", order.id, "Editar")}${labeledOrders.has(order.id) ? actionButton("open-order-labels", order.id, "Etiquetas") : ""}${actionButton("delete-record", order.id, "Apagar")}</div></td>
       </tr>`).join("") : `<tr><td colspan="7" class="empty">Nenhum pedido encontrado.</td></tr>`;
-    } else if (state.tab === "projects") {
-      if (!state.supportsFabio2) {
-        $("operationsTable").innerHTML = `<div class="calendar-placeholder"><div><strong>Projetos de engenharia aguardam a Etapa 5</strong><p>A migração 009 habilita a divisão dos itens de cada pedido em seções do projeto.</p></div></div>`;
-        restoreSearchFocus();
-        return;
-      }
-      $("operationsTable").innerHTML = tableHeader("Projetos por pedido", "Organize os itens de um pedido em seções e controle a quantidade distribuída.", "Pesquisar projeto, pedido ou cliente", ["Pedido", "Cliente", "Seções", "Itens distribuídos", "Ações"]);
-      const rows = (data.engineeringProjects || []).filter((project) => {
-        const order = data.orders.find((item) => item.id === project.order_id);
-        return `${order?.order_number || ""} ${order?.client_name || ""}`.toLocaleLowerCase().includes(filter);
-      });
-      $("operationsRows").innerHTML = rows.length ? rows.map((project) => {
-        const order = data.orders.find((item) => item.id === project.order_id);
-        const sections = project.sections || [];
-        const itemCount = sections.reduce((total, section) => total + (section.items || []).length, 0);
-        return `<tr>
-          <td>${order ? orderLink(order, "projeto") : "Pedido sem número"}<span class="muted">${escapeHtml(order?.work_name || "Sem obra")}</span></td>
-          <td>${escapeHtml(order?.client_name || "—")}</td>
-          <td>${sections.length}<span class="muted">${sections.map((section) => escapeHtml(section.section_name)).join(" · ")}</span></td>
-          <td>${itemCount}</td>
-          <td><div class="row-actions">${actionButton("edit-project", project.id, "Abrir projeto")}</div></td>
-        </tr>`;
-      }).join("") : `<tr><td colspan="5" class="empty">Ainda não há projetos de engenharia. Crie um projeto a partir de um pedido ativo.</td></tr>`;
     } else if (state.tab === "produzir") {
       renderProduction(filter);
       restoreSearchFocus();
@@ -800,7 +774,6 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     if (["pieces", "molds", "positions"].includes(state.tab) && !ensureStage4()) return;
     if (state.tab === "works") return openWorkForm();
     if (state.tab === "orders") return openRegistrationWizard();
-    if (state.tab === "projects") return openProjectForm();
     if (state.tab === "pieces") return openPieceForm();
     if (state.tab === "molds") return openMoldForm();
   }
@@ -2351,7 +2324,6 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     ).join("");
     const panels = {
       itens: () => orderItemsPanel(order),
-      projeto: () => orderProjectPanel(order),
       producao: () => orderProductionPanel(order),
       planejamento: () => orderPlanningPanel(order, units),
     };
