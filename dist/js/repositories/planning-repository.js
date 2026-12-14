@@ -4,7 +4,7 @@
  * Este repositório traduz operações da tela em nomes de Edge Functions e
  * ações. Assim, a interface não depende do contrato HTTP do Supabase.
  */
-import { invoke } from "../core/api.js";
+import { PreluxApiError, invoke } from "../core/api.js";
 
 const calendar = (action, input = {}) => invoke("calendar-admin", { action, ...input });
 const CONFIRMATION_KEY_STORAGE = "prelux:pending-plan-confirmation";
@@ -42,9 +42,9 @@ function clearPendingConfirmation(key) {
   } catch { /* armazenamento opcional */ }
 }
 
-async function confirmProductionPlan(orderIds = []) {
+async function confirmProductionPlan(orderIds = [], { queueSignature = "" } = {}) {
   const ids = [...new Set(orderIds.map((id) => String(id).trim()))];
-  const fingerprint = JSON.stringify([...ids].sort());
+  const fingerprint = JSON.stringify({ ids: [...ids].sort(), queueSignature: String(queueSignature || "") });
   let pending = readPendingConfirmation();
   if (!pending || pending.fingerprint !== fingerprint || !pending.key) {
     pending = { fingerprint, key: newIdempotencyKey() };
@@ -60,8 +60,12 @@ async function confirmProductionPlan(orderIds = []) {
     clearPendingConfirmation(pending.key);
     return response;
   } catch (error) {
-    // Em falha de rede, conserva a chave. Repetir a solicitação devolve o
-    // recibo do servidor, mesmo que o primeiro commit já tenha sido concluído.
+    // Em erro HTTP 4xx definitivo (400/404/409/422), descarta a chave para
+    // não reaproveitar uma solicitação recusada; em falha de rede ou 5xx,
+    // conserva a chave para recuperar o recibo se o commit já tiver ocorrido.
+    if (error instanceof PreluxApiError && error.status >= 400 && error.status < 500) {
+      clearPendingConfirmation(pending.key);
+    }
     throw error;
   }
 }

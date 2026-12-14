@@ -99,20 +99,31 @@ async function commitScenario({
     if (previous) return previous;
   }
 
-  const scenario = await simulateProductionOrders({
-    db,
-    organizationId,
-    input: { orderIds: quoteIds, allowEmpty },
-  });
-  if (!allowEmpty && !scenario.orders.length) {
-    throw new FactorySimulationError("Não há pedidos aprovados ou orçamentos selecionados para confirmar.", 422);
-  }
-
-  const scenarioOrdersById = new Map(scenario.orders.map((order) => [order.orderId, order]));
-  for (const quoteId of quoteIds) {
-    if (scenarioOrdersById.get(quoteId)?.status !== "orcamento") {
-      throw new FactorySimulationError("Somente orçamentos ainda não aprovados podem ser selecionados.", 409);
+  let scenario;
+  try {
+    scenario = await simulateProductionOrders({
+      db,
+      organizationId,
+      input: { orderIds: quoteIds, allowEmpty },
+    });
+    if (!allowEmpty && !scenario.orders.length) {
+      throw new FactorySimulationError("Não há pedidos aprovados ou orçamentos selecionados para confirmar.", 422);
     }
+
+    const scenarioOrdersById = new Map(scenario.orders.map((order) => [order.orderId, order]));
+    for (const quoteId of quoteIds) {
+      if (scenarioOrdersById.get(quoteId)?.status !== "orcamento") {
+        throw new FactorySimulationError("Somente orçamentos ainda não aprovados podem ser selecionados.", 409);
+      }
+    }
+  } catch (error) {
+    // Se outra chamada concorrente com a mesma idempotencyKey já concluiu o
+    // commit enquanto esta simulava, devolve o recibo salvo em vez de 409.
+    if (idempotencyKey && error instanceof FactorySimulationError && error.status === 409) {
+      const concurrentReceipt = await savedConfirmation({ db, organizationId, idempotencyKey, requestFingerprint });
+      if (concurrentReceipt) return concurrentReceipt;
+    }
+    throw error;
   }
 
   const { orders, calendarDays } = persistencePayload(scenario);
@@ -134,6 +145,10 @@ async function commitScenario({
   }
   const { data, error } = await db.rpc(rpcName, rpcParameters);
   if (error) {
+    if (idempotencyKey && (error.code === "40001" || error.code === "23505")) {
+      const concurrentReceipt = await savedConfirmation({ db, organizationId, idempotencyKey, requestFingerprint });
+      if (concurrentReceipt) return concurrentReceipt;
+    }
     if (error.code === "40001") {
       throw new FactorySimulationError("Os dados mudaram enquanto a fila era confirmada. Atualize e tente novamente.", 409);
     }
@@ -262,7 +277,21 @@ export function confirmFactoryPlan({ db, organizationId, orderIds = [], idempote
     allowEmpty: false,
     idempotencyKey,
   }).then(async (confirmation) => {
-    await persistEstimatedDueDates({ db, organizationId, scenario: confirmation.scenario });
+    // Em replay de recibo já gravado, não reescreve prazos nem sobe revisão de novo.
+    if (confirmation?.replayed) return confirmation;
+    try {
+      await persistEstimatedDueDates({ db, organizationId, scenario: confirmation.scenario });
+    } catch (error) {
+      // A aprovação e a reserva já foram gravadas na transação SQL; não devolver
+      // 500 falso se apenas a sincronização secundária de prazo falhar.
+      return {
+        ...confirmation,
+        result: {
+          ...(confirmation.result || {}),
+          dueDatesWarning: error?.message || "A fila foi confirmada, mas os prazos estimados serão sincronizados depois.",
+        },
+      };
+    }
     return confirmation;
   });
 }
