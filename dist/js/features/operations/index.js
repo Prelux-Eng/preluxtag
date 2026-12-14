@@ -154,7 +154,25 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     $("orderPage").addEventListener("keydown", handleProductionStation);
     $("operationsModalClose").addEventListener("click", closeModal);
     $("operationsModalCancel").addEventListener("click", closeModal);
-    $("operationsModal").addEventListener("click", (event) => { if (event.target.id === "operationsModal") closeModal(); });
+    // Só fecha pelo fundo se o clique começar e terminar fora do cartão, evitando fechar ao arrastar seleção de texto.
+    {
+      const backdrop = $("operationsModal");
+      let downOnBackdrop = false;
+      let upOnBackdrop = false;
+      backdrop.addEventListener("pointerdown", (event) => {
+        downOnBackdrop = event.target === backdrop;
+        upOnBackdrop = false;
+      });
+      backdrop.addEventListener("pointerup", (event) => {
+        upOnBackdrop = event.target === backdrop;
+      });
+      backdrop.addEventListener("click", (event) => {
+        const shouldClose = downOnBackdrop && upOnBackdrop && event.target === backdrop;
+        downOnBackdrop = false;
+        upOnBackdrop = false;
+        if (shouldClose) closeModal();
+      });
+    }
     $("operationsForm").addEventListener("submit", submitForm);
     $("operationsModalBody").addEventListener("change", (event) => {
       if (event.target.matches("[data-channel-profile]")) { updateChannelPanel(event.target.dataset.channelProfile); return; }

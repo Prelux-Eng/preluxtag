@@ -1393,20 +1393,38 @@ export function initializePlanning({ planningRepository, operationsRepository, n
   }, 30_000);
   window.addEventListener("focus", refreshPlanningOnResume);
   document.addEventListener("visibilitychange", refreshPlanningOnResume);
+  function bindBackdropClose(modalId, onClose) {
+    const backdrop = $(modalId);
+    let downOnBackdrop = false;
+    let upOnBackdrop = false;
+    backdrop.addEventListener("pointerdown", (event) => {
+      downOnBackdrop = event.target === backdrop;
+      upOnBackdrop = false;
+    });
+    backdrop.addEventListener("pointerup", (event) => {
+      upOnBackdrop = event.target === backdrop;
+    });
+    backdrop.addEventListener("click", (event) => {
+      const shouldClose = downOnBackdrop && upOnBackdrop && event.target === backdrop;
+      downOnBackdrop = false;
+      upOnBackdrop = false;
+      if (shouldClose) onClose();
+    });
+  }
   $('closeCalendarDay').addEventListener("click", closeCalendarDay);
   $('cancelCalendarDay').addEventListener("click", closeCalendarDay);
-  $('calendarDayModal').addEventListener("click", (event) => { if (event.target.id === "calendarDayModal") closeCalendarDay(); });
+  bindBackdropClose("calendarDayModal", closeCalendarDay);
   $('calendarDayForm').addEventListener("submit", saveCalendarDay);
   $('restoreCalendarDay').addEventListener("click", () => deleteCalendarActivity($('restoreCalendarDay').dataset.activityId, true));
   $('closeCalendarActivity').addEventListener("click", closeCalendarActivity);
   $('cancelCalendarActivity').addEventListener("click", closeCalendarActivity);
-  $('calendarActivityModal').addEventListener("click", (event) => { if (event.target.id === "calendarActivityModal") closeCalendarActivity(); });
+  bindBackdropClose("calendarActivityModal", closeCalendarActivity);
   $('calendarActivityForm').addEventListener("submit", saveCalendarActivity);
   $('deleteCalendarActivity').addEventListener("click", () => deleteCalendarActivity(state.editingActivityId));
   $('calendarDayActivities').addEventListener("click", handleCalendarClick);
   $('activityWorking').addEventListener("change", () => { $('activityCapacity').value = $('activityWorking').checked ? 480 : 0; });
   $('closeCalendarSettings').addEventListener("click", closeCalendarSettings);
   $('cancelCalendarSettings').addEventListener("click", closeCalendarSettings);
-  $('calendarSettingsModal').addEventListener("click", (event) => { if (event.target.id === "calendarSettingsModal") closeCalendarSettings(); });
+  bindBackdropClose("calendarSettingsModal", closeCalendarSettings);
   $('calendarSettingsForm').addEventListener("submit", saveCalendarSettings);
 }

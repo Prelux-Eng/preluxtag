@@ -755,9 +755,23 @@ export function openPiece3dModal(piece, { title = "Peça", subtitle = "", return
   openModal = { element, slot, returnFocus, onKey };
   document.addEventListener("keydown", onKey, true);
   closeBtn.addEventListener("click", closeModal);
-  element.addEventListener("click", (event) => {
-    if (event.target === element) closeModal();
-  });
+  {
+    let downOnBackdrop = false;
+    let upOnBackdrop = false;
+    element.addEventListener("pointerdown", (event) => {
+      downOnBackdrop = event.target === element;
+      upOnBackdrop = false;
+    });
+    element.addEventListener("pointerup", (event) => {
+      upOnBackdrop = event.target === element;
+    });
+    element.addEventListener("click", (event) => {
+      const shouldClose = downOnBackdrop && upOnBackdrop && event.target === element;
+      downOnBackdrop = false;
+      upOnBackdrop = false;
+      if (shouldClose) closeModal();
+    });
+  }
   showPiecePreview(slot, piece, { label: title });
   closeBtn.focus();
 }
