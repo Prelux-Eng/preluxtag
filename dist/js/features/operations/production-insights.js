@@ -7,7 +7,7 @@ export function readyProgress(order, units) {
  return ready+"/"+total;
 }
 export function deadlineBadge(order) {
- const due=order.requested_due_date, forecast=order.forecast_end_date;
+ const due=order.requested_due_date, forecast=order.forecast_end_date || order.planned_end_date;
  const delay=due && forecast ? dateDistance(due,forecast) : null;
  const label=!due ? "Sem prazo solicitado" : !forecast ? "Sem previsão" : delay>0 ? "+"+delay+"d atraso" : "No prazo";
  const tone=delay===null ? "" : delay>0 ? "bad" : "good";

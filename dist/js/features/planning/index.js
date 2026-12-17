@@ -304,7 +304,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     const minuteUsage = capacityUsage && Number(capacityUsage.minutesUsed) > 0
       ? `<span class="calendar-day-minutes" title="${escapeHtml(dailyCapacityTitle(date))}">${formatDurationMinutes(capacityUsage.minutesUsed)} de ${formatDurationMinutes(capacityUsage.capacityMinutes)}</span>`
       : "";
-    return `<div class="calendar-day ${nonWorkingClass} ${todayClass} ${selectedClass}" role="button" tabindex="0" data-calendar-date="${date}" title="Abrir ajustes de ${formatDateBR(date)}"><span class="calendar-day-head ${capacityHeat(stats)}"><span class="calendar-day-number">${Number(date.slice(-2))}</span><span class="calendar-day-status">${day.is_working ? "útil" : "parado"}</span></span><span class="calendar-day-capacity ${stats.overCapacity ? "position-conflict" : ""}">${positionLabel}</span>${minuteUsage}${activityLabel}<span class="calendar-day-occupancy"><i class="${occupancyClass}" style="width:${width}%"></i></span><div class="calendar-events">${eventRows}${remainingEvents > 0 ? `<span class="calendar-event-more">+${remainingEvents} etapas</span>` : ""}</div></div>`;
+    return `<div class="calendar-day ${nonWorkingClass} ${todayClass} ${selectedClass}" role="button" tabindex="0" data-calendar-date="${date}" title="Abrir ajustes de ${formatDateBR(date)}"><span class="calendar-day-head ${capacityHeat(stats)}"><span class="calendar-day-number">${Number(date.slice(-2))}</span><span class="calendar-day-status">${day.is_working ? "útil" : "parado"}</span></span><span class="calendar-day-capacity ${stats.overCapacity ? "position-conflict" : ""}">${positionLabel}</span>${minuteUsage}${activityLabel}<span class="calendar-day-occupancy"><i class="${occupancyClass}" style="width:${width}%"></i></span><div class="calendar-events">${eventRows}${remainingEvents > 0 ? `<span class="calendar-event-more">+${remainingEvents} ${remainingEvents === 1 ? "etapa" : "etapas"}</span>` : ""}</div></div>`;
   }
 
   function renderMonth() {
@@ -319,7 +319,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     html += Array.from({ length: trailing }, () => '<div class="calendar-empty"></div>').join("");
     $('planningCalendarState').className = "calendar-state calendar-month-view";
     $('planningCalendarState').innerHTML = `<div class="calendar-grid">${html}</div>`;
-    $('planningCalendarHeading').textContent = new Date(`${start}T00:00:00.000Z`).toLocaleDateString("pt-BR", { month: "long", year: "numeric", timeZone: "UTC" });
+    $('planningCalendarHeading').textContent = new Date(`${start}T00:00:00.000Z`).toLocaleDateString("pt-BR", { month: "long", year: "numeric", timeZone: "UTC" }).replace(/^./u, letter => letter.toLocaleUpperCase("pt-BR"));
   }
 
   function renderWeek() {
@@ -607,12 +607,12 @@ export function initializePlanning({ planningRepository, operationsRepository, n
         order.status ? `Status: ${orderStatusLabel(order.status)}` : "",
         order.start_date ? `Início: ${formatDateBR(order.start_date)}` : "",
         order.requested_due_date ? `Prazo solicitado: ${formatDateBR(order.requested_due_date)}` : "",
-        order.forecast_end_date ? `Previsão: ${formatDateBR(order.forecast_end_date)}` : "",
+        (order.forecast_end_date || order.planned_end_date) ? `Previsão: ${formatDateBR(order.forecast_end_date || order.planned_end_date)}` : "",
         visibleScheduled ? `${visibleScheduled}${total ? ` de ${total}` : ""} un. programadas no período visível` : "",
       ].filter(Boolean).join(" · ");
-      const explanation = visibleScheduled ? `Programação: ${visibleScheduled} unidade(s) aparecem no intervalo selecionado.` : "A previsão é calculada com a fila aprovada; orçamentos entram somente se selecionados.";
+      const explanation = visibleScheduled ? `Programação: ${visibleScheduled} unidade(s) aparecem no intervalo selecionado.` : "";
       const action = order.status === "orcamento" ? `<button class="btn" type="button" data-simulate-order-id="${escapeHtml(order.id)}">Incluir na simulação</button>` : "";
-      return `<article class="planning-backlog-item"><div class="planning-backlog-item-main"><strong>${escapeHtml(formatOrder(order))}</strong><span>${escapeHtml(details || "Sem datas cadastradas")}</span><small>${escapeHtml(explanation)}</small></div>${action}</article>`;
+      return `<article class="planning-backlog-item"><div class="planning-backlog-item-main"><strong>${escapeHtml(formatOrder(order))}</strong><span>${escapeHtml(details || "Sem datas cadastradas")}</span>${explanation ? `<small>${escapeHtml(explanation)}</small>` : ""}</div>${action}</article>`;
     }).join("") : `<p class="planning-backlog-empty">${state.orders.length ? "Nenhum pedido aguardando programação. Os pedidos ativos já têm data de término ou estão em produção." : "Nenhum pedido ativo cadastrado. Ao salvar um pedido em PEDIDOS, ele aparecerá aqui automaticamente."}</p>`;
     const works = $('planningBacklogWorks');
     works.hidden = !waitingWorks.length;

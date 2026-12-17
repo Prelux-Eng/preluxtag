@@ -7,7 +7,7 @@ export function workForecasts(works, orders) {
   for (const order of orders) {
     if (order.is_active === false || !["aprovado", "em_producao", "atrasado"].includes(order.status)) continue;
     const dates = datesByWork.get(order.work_id) || [];
-    dates.push(order.forecast_end_date || null);
+    dates.push(order.forecast_end_date || order.planned_end_date || null);
     datesByWork.set(order.work_id, dates);
   }
   return works.map((work) => {

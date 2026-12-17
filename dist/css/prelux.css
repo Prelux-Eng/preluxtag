@@ -312,6 +312,7 @@ main { min-width: 0; }
   font-weight: 600;
   white-space: nowrap;
 }
+.icon-btn:disabled { opacity: .5; cursor: not-allowed; }
 .icon-btn:hover { background: var(--surface-2); border-color: var(--line-strong); }
 .close-btn {
   display: grid;
@@ -825,8 +826,8 @@ main { min-width: 0; }
   .production-card .btn { padding-inline: 8px; white-space: normal; }
 }
 .production-column h4 {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 6px 8px;
   margin: 0;
@@ -949,7 +950,7 @@ main { min-width: 0; }
   padding: 16px 20px;
   border-bottom: 1px solid var(--line);
 }
-.calendar-toolbar h3 { margin: 0; font-size: var(--text-lg); font-weight: 650; text-transform: capitalize; }
+.calendar-toolbar h3 { margin: 0; font-size: var(--text-lg); font-weight: 650; }
 .calendar-toolbar .actions { align-items: center; }
 .calendar-toolbar .btn { min-height: 34px; padding: 0 12px; }
 .calendar-controls { display: grid; gap: 10px; justify-items: end; }
@@ -1118,7 +1119,7 @@ main { min-width: 0; }
   font-size: var(--text-sm);
   font-weight: 650;
 }
-.gantt-timeline { display: grid; grid-template-columns: 220px repeat(var(--gantt-days), minmax(64px, 1fr)); min-width: 980px; }
+.gantt-timeline { display: grid; grid-template-columns: 220px repeat(var(--gantt-days), minmax(96px, 1fr)); min-width: 980px; }
 .gantt-label {
   position: sticky;
   left: 0;
@@ -1975,4 +1976,15 @@ main { min-width: 0; }
   .order-items-cell { min-width:170px; }
 }
 /* Gantt: rótulo curto (pedido ×quantidade) quebra em até 2 linhas em vez de virar reticências. */
-.gantt-work { white-space:normal; overflow-wrap:anywhere; line-height:1.2; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
+.gantt-work { white-space:normal; overflow-wrap:normal; word-break:normal; line-height:1.2; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
+
+/* Onda 4: legibilidade e controles após QA. */
+.production-column-title { min-width: 0; }
+.production-column h4 .ops-badge { grid-column: 1 / -1; justify-self: start; }
+.production-count { flex: 0 0 auto; white-space: nowrap; }
+.gantt-head .gantt-cell > span, .gantt-head .gantt-cell small { white-space: nowrap; overflow-wrap: normal; word-break: normal; }
+@media (max-width: 1100px) {
+  .nav-scroller { padding-inline: 36px; }
+  .nav-scroller.scroll-strip > .nav.scroll-strip-track { mask-image: none; -webkit-mask-image: none; margin-bottom: 0; padding-bottom: 8px; scroll-padding-inline: 8px; }
+  .nav button.active::before { bottom: -5px; }
+}
