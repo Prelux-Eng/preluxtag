@@ -45,12 +45,9 @@
                   {
                       "label":  "Equipe PRELUX: revisão pelo Claude",
                       "type":  "shell",
-                      "command":  "/home/prelux/.local/bin/claude",
+                      "command":  "/home/prelux/.local/bin/claude -p --permission-mode plan 'Revise o diff atual do PRELUX e os arquivos novos relacionados. Leia AGENTS.md e os arquivos relevantes. Procure regressões concretas, compatibilidade com chamadas existentes, segurança dos dados de produção e casos de borda. Não altere arquivos nem execute publicação. Reporte apenas problemas concretos, com gravidade, arquivo e linha, cenário, impacto e correção mínima. Se não encontrar problemas, diga o que permaneceu sem verificação.' < /dev/null",
                       "args":  [
-                                   "-p",
-                                   "--permission-mode",
-                                   "plan",
-                                   "Revise o diff atual do PRELUX e os arquivos novos relacionados. Leia AGENTS.md e os arquivos relevantes. Procure regressões concretas, compatibilidade com chamadas existentes, segurança dos dados de produção e casos de borda. Não altere arquivos nem execute publicação. Reporte apenas problemas concretos, com gravidade, arquivo e linha, cenário, impacto e correção mínima. Se não encontrar problemas, diga o que permaneceu sem verificação."
+
                                ],
                       "options":  {
                                       "cwd":  "${workspaceFolder}"
