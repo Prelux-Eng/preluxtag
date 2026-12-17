@@ -1,6 +1,10 @@
-/** Leitura sem regenerar o calendário; compatível com endpoints anteriores. */
+/** Leitura atual; reconstrói apenas calendário vazio de endpoint legado sem works. */
 export async function loadPlanningSnapshot(planningRepository,operationsRepository,{start,end}) {
- const [calendar,planning,settings]=await Promise.all([planningRepository.getCalendar(start,end),planningRepository.getPlanningData(start,end),planningRepository.getCalendarSettings()]);
+ let [calendar,planning,settings]=await Promise.all([planningRepository.getCalendar(start,end),planningRepository.getPlanningData(start,end),planningRepository.getCalendarSettings()]);
+ if (!Array.isArray(planning.works) && !calendar.days?.length) {
+  await planningRepository.rebuildCalendar(start,end);
+  calendar = await planningRepository.getCalendar(start,end);
+ }
  const legacy=Array.isArray(planning.works) ? null : await operationsRepository.getOperationsData();
  const fallback=new Map((legacy?.orders||[]).map(order=>[order.id,order]));
  const orders=(planning.orders||[]).map(order=>({...fallback.get(order.id),...order}));
