@@ -1,13 +1,17 @@
 // Versão do shell do app; avance sempre que mudar HTML, CSS ou JavaScript.
-const CACHE_NAME = "prelux-emissor-etiquetas-v74";
+const CACHE_NAME = "prelux-emissor-etiquetas-v78";
 const APP_SHELL = [
   "./",
   "./index.html",
   "./catalogo-3d.html",
-  "./css/prelux.css?v=9",
+  "./css/prelux.css?v=11",
   "./css/planning-print.css?v=2",
-  "./js/main.js?v=28",
+  "./js/main.js?v=31",
   "./js/core/api.js",
+  "./js/core/sync-status.js",
+  "./js/core/dates.js",
+  "./js/core/html.js",
+  "./js/core/toast.js",
   "./js/core/navigation.js",
   "./js/core/theme.js",
   "./js/core/scroll-strip.js",
@@ -18,9 +22,16 @@ const APP_SHELL = [
   "./js/repositories/planning-repository.js",
   "./js/features/labels/index.js",
   "./js/features/planning/index.js",
-  "./js/features/planning/print-report.js?v=2",
+  "./js/features/planning/gantt.js",
+  "./js/features/planning/capacity.js",
+  "./js/features/planning/data.js",
+  "./js/features/planning/print-report.js?v=3",
   "./js/features/planning/scenario-calendar.js",
   "./js/features/operations/index.js",
+  "./js/features/operations/presentation.js",
+  "./js/features/operations/production-insights.js",
+  "./js/features/operations/order-planning.js",
+  "./js/features/operations/delay-adjustments.js",
   "./js/features/visual3d/section.js",
   "./js/features/visual3d/scene-math.js",
   "./js/features/visual3d/iso-svg.js",
@@ -32,21 +43,16 @@ const APP_SHELL = [
   "./vendor/three/three.core.js",
   "./vendor/three/addons/controls/OrbitControls.js",
   "./assets/prelux-logo-shapes.json",
-  "./assets/prelux-logo.svg",
   "./manifest.webmanifest?v=4",
-  "./assets/logo-prelux.png",
   "./assets/logo-prelux-clara.png",
   "./assets/prelux-fabrica.png",
   "./assets/icone-cadastro-claro.png",
-  "./assets/icone-planejamento-claro.png",
-  "./assets/icone-engenharia-claro.png",
-  "./assets/icone-etiqueta-claro.png",
   // Modelos da etiqueta e fundo do PDF: precisam funcionar sem conexão.
   "./assets/PRE_RASTRE_sem_logo.png",
   "./assets/logo-prelux-etiqueta.png",
   "./assets/planning-pdf-background.png",
-  "./icons/favicon-32.png",
-  "./icons/favicon-64.png",
+  "./icons/favicon-32.png?v=4",
+  "./icons/favicon-64.png?v=4",
   "./icons/icon-192.png?v=4",
   "./icons/icon-512.png?v=4",
 ];
@@ -76,6 +82,7 @@ self.addEventListener("fetch", (event) => {
   const isNavigation = request.mode === "navigate" || request.destination === "document";
   const isAppCode = request.url.includes("/js/") ||
     request.url.includes("/css/prelux.css") ||
+    request.url.includes("/css/planning-print.css") ||
     request.url.includes("/sw.js");
 
   // Código e navegação usam a versão do servidor quando há conexão. Se ela

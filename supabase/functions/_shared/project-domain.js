@@ -5,7 +5,7 @@
  * calcula a fila, a preparação, a concretagem, a cura e o acabamento. Os
  * valores abaixo só são usados por chamadores legados sem snapshot de Engenharia.
  */
-import { addDays, normalizeDate, PlannerError } from "./planner.js";
+import { addDays, normalizeDate, PlannerError } from "./date-utils.js";
 import { calculatePieceMetrics } from "./piece-metrics.js";
 import { calculateChannelMetrics, normalizeChannelGeometry } from "./channel-metrics.js";
 import { validateEngineeringParameters } from "./engineering-domain.js";
@@ -198,13 +198,13 @@ function normalizedOrders(orders) {
 
 function candidateFor(item, startDate, calendar, parameters, productionMinutesByDate, preparation) {
   const workdays = calendar.working.filter((date) => date >= startDate);
-  const preparationDates = preparation ? [] : workdays.slice(0, parameters.preparationWorkdays);
-  if (!preparation && preparationDates.length !== parameters.preparationWorkdays) return null;
   const readyDate = preparation?.castDate ?? workdays[parameters.preparationWorkdays];
   if (!readyDate) return null;
   const horizonEnd = addDays(startDate, FACTORY_RULES.planningHorizonDays - 1);
   const castDate = workdays.find((date) => date >= readyDate && date <= horizonEnd &&
     (productionMinutesByDate.get(date) || 0) + item.productionMinutesSnapshot <= calendar.capacityByDate.get(date));
+  const preparationDates = preparation || !castDate ? []
+    : workdays.filter((date) => date < castDate).slice(-parameters.preparationWorkdays);
   return castDate ? { castDate, preparationDates } : null;
 }
 
@@ -266,7 +266,14 @@ export function simulateProject({ calendarDays, orders, existingReservations = [
     let totalProductionMinutes = 0;
     let totalVolumeM3 = 0;
     let totalWeightKg = 0;
+    // Map conserva a primeira ocorrência de cada seção, inclusive A/B/A.
+    const itemGroups = new Map();
     for (const item of order.items) {
+      const group = itemGroups.get(item.config.key) || [];
+      group.push(item);
+      itemGroups.set(item.config.key, group);
+    }
+    for (const item of [...itemGroups.values()].flat()) {
       totalRequested += item.quantity;
       for (let sequence = 1; sequence <= item.quantity; sequence += 1) {
         const candidate = candidateFor(item, schedulingStartDate, calendar, order.engineeringParameters,

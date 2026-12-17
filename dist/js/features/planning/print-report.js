@@ -1,3 +1,5 @@
+import { escapeHtml } from "../../core/html.js";
+import { addDays, formatDateBR as formatDate } from "../../core/dates.js";
 /*
  * Calendário exclusivo do PDF de Planejamento.
  * Datas de produção vêm da previsão calculada ou do plano de pedidos iniciados;
@@ -14,22 +16,6 @@ function validDate(value) {
   const date = new Date(Date.UTC(year, month - 1, day));
   return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
     ? value : null;
-}
-
-function addDays(value, amount) {
-  const date = new Date(`${value}T00:00:00.000Z`);
-  date.setUTCDate(date.getUTCDate() + amount);
-  return date.toISOString().slice(0, 10);
-}
-
-function formatDate(value) {
-  return value ? `${value.slice(8, 10)}/${value.slice(5, 7)}/${value.slice(0, 4)}` : "—";
-}
-
-function escapeHtml(value) {
-  return String(value ?? "").replace(/[&<>"']/g, (character) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-  })[character]);
 }
 
 function scenarioPeriod(scenario) {
@@ -122,11 +108,11 @@ export function buildPlanningPrintReport(input = {}) {
     const isStarted = !isQuote && (started.has(id) || status === "em_producao");
     const period = isStarted
       ? hasProductionPeriods ? productionPeriod(periods.get(id)) : storedPeriod(order)
-      : scenarioPeriod(scenario);
+      : scenario ? scenarioPeriod(scenario) : productionPeriod(periods.get(id));
     return [{
       id,
       number: order.order_number || scenario?.orderNumber || "Pedido sem número",
-      kind: isQuote ? "quote" : isStarted ? "started" : "forecast",
+      kind: isQuote ? "quote" : isStarted ? "started" : !scenario && period.startDate ? "confirmed" : "forecast",
       startDate: period.startDate,
       endDate: period.endDate,
     }];
@@ -165,7 +151,7 @@ function renderDay(day) {
 }
 
 function renderPeriod(entry) {
-  const state = entry.kind === "quote" ? "Orçamento simulado" : entry.kind === "started" ? "Em produção" : "Previsão";
+  const state = entry.kind === "quote" ? "Orçamento simulado" : entry.kind === "started" ? "Em produção" : entry.kind === "confirmed" ? "Reserva confirmada" : "Previsão";
   const start = entry.startDate ? `Início da concretagem ${formatDate(entry.startDate)}` : "Início pendente";
   const end = entry.endDate ? `Conclusão prevista ${formatDate(entry.endDate)}` : "Conclusão aguardando programação";
   return `<div class="planning-print-period color-${entry.color}${entry.kind === "quote" ? " quote" : ""}">`+

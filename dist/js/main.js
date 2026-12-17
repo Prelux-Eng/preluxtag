@@ -1,3 +1,4 @@
+import { initializeSyncStatus } from "./core/sync-status.js";
 /*
  * Ponto de entrada do PRELUX.
  *
@@ -17,6 +18,7 @@ import { initializeBrandBackground } from "./features/visual3d/brand-background.
 
 // O tema vem antes de tudo: o botão do topo e os desenhos 3D dependem dele.
 initializeTheme();
+initializeSyncStatus();
 const navigation = initializeNavigation();
 
 initializeLabels({ operationsRepository });
@@ -41,6 +43,6 @@ initializeBrandBackground();
 // O service worker é registrado em um só lugar para controlar a atualização PWA.
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js?v=55").catch(() => {});
+    navigator.serviceWorker.register("./sw.js?v=58").catch(() => {});
   });
 }

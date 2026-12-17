@@ -5,7 +5,7 @@
 import { buildCalendarDays } from "../_shared/calendar.js";
 import { getServerConfig } from "../_shared/env.js";
 import { ensurePost, handleError, json, readJson } from "../_shared/http.js";
-import { addDays, normalizeDate } from "../_shared/planner.js";
+import { addDays, normalizeDate } from "../_shared/date-utils.js";
 import { createAdminClient } from "../_shared/supabaseClient.js";
 
 const BATCH_SIZE = 500;

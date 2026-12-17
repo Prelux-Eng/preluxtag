@@ -83,9 +83,9 @@ export async function createOrderPieceRegistration(db, organizationId, input) {
   const { order } = await createOrderHeader(db, organizationId, {
     clientName: work?.clientName || input.clientName,
     startDate,
-    requestedDueDate: null,
+    requestedDueDate: input.requestedDueDate,
     orderObservations: input.orderObservations,
-    work: work ? { ...work, startDate, requestedDueDate: null } : null,
+    work: work ? { ...work, startDate } : null,
   });
   const orderId = order?.orderId || order?.id;
   if (!orderId) invalid("Não foi possível obter o identificador do pedido criado.", 500);
@@ -111,7 +111,7 @@ export async function createOrderHeader(db, organizationId, input) {
   let linkedWork = input.work && typeof input.work === "object" ? input.work : null;
   if (input.workId) {
     const { data: existingWork, error: workError } = await db.from("works")
-      .select("id, work_number, name, client_id, address, responsible_name, start_date")
+      .select("id, work_number, name, client_id, address, responsible_name, start_date, requested_due_date")
       .eq("organization_id", organizationId).eq("id", input.workId).eq("is_active", true).maybeSingle();
     if (workError) throwDatabaseError(workError, "Não foi possível consultar a obra selecionada.");
     if (!existingWork?.work_number || !existingWork.start_date) invalid("A obra selecionada precisa ter número e data de início.", 422);
@@ -126,11 +126,12 @@ export async function createOrderHeader(db, organizationId, input) {
       address: existingWork.address,
       clientName: existingClient.name,
       startDate: existingWork.start_date,
+      requestedDueDate: existingWork.requested_due_date,
     };
   }
   const startDate = isoDate(linkedWork?.startDate || input.startDate);
-  // A data só pode ser calculada depois que as quantidades entrarem no pedido.
-  const requestedDueDate = null;
+  const requestedDueDate = input.requestedDueDate ? isoDate(input.requestedDueDate) : null;
+  if (requestedDueDate && requestedDueDate < startDate) invalid("O prazo solicitado não pode anteceder o início.");
   const clientName = requiredText(linkedWork?.clientName || input.clientName, "o cliente", 180);
   const work = linkedWork ? {
     // A seleção existente usa seu número estável; uma obra nova recebe o próximo no banco.
@@ -140,34 +141,9 @@ export async function createOrderHeader(db, organizationId, input) {
     address: String(linkedWork.address || "").trim(),
     clientName,
     startDate,
-    requestedDueDate,
+    requestedDueDate: linkedWork.requestedDueDate ? isoDate(linkedWork.requestedDueDate) : null,
   } : null;
-
-  // Uma mudança de início pode tornar previsões antigas anteriores ao início.
-  // Libere apenas essas datas antes da trigger de herança; se o cabeçalho falhar,
-  // restaure os valores anteriores.
-  let staleOrderDeadlines = [];
-  if (work) {
-    const escapedWorkNumber = work.workNumber.replace(/[\\%_]/g, "\\$&");
-    const matchingWorks = await db.from("works").select("id, work_number, start_date")
-      .eq("organization_id", organizationId).ilike("work_number", escapedWorkNumber).limit(20);
-    if (matchingWorks.error) throwDatabaseError(matchingWorks.error, "Não foi possível verificar a obra antes de atualizar seu início.");
-    const existingWork = (matchingWorks.data || []).find((row) =>
-      String(row.work_number || "").trim().toLocaleUpperCase() === work.workNumber.toLocaleUpperCase()
-    );
-    if (existingWork && existingWork.start_date !== startDate) {
-      const staleResult = await db.from("orders").select("id, requested_due_date")
-        .eq("organization_id", organizationId).eq("work_id", existingWork.id)
-        .lt("requested_due_date", startDate);
-      if (staleResult.error) throwDatabaseError(staleResult.error, "Não foi possível consultar os prazos existentes da obra.");
-      staleOrderDeadlines = (staleResult.data || []).filter((row) => row.requested_due_date);
-      if (staleOrderDeadlines.length) {
-        const clearResult = await db.from("orders").update({ requested_due_date: null })
-          .eq("organization_id", organizationId).in("id", staleOrderDeadlines.map((row) => row.id));
-        if (clearResult.error) throwDatabaseError(clearResult.error, "Não foi possível atualizar os prazos antigos da obra.");
-      }
-    }
-  }
+  if (work?.requestedDueDate && work.requestedDueDate < startDate) invalid("O prazo solicitado da obra não pode anteceder o início.");
 
   const { data, error } = await registrationRepository.createOrderHeader(db, organizationId, {
     orderId,
@@ -177,14 +153,7 @@ export async function createOrderHeader(db, organizationId, input) {
     observations: String(input.orderObservations || "").trim(),
     work,
   });
-  if (error) {
-    if (staleOrderDeadlines.length) {
-      await Promise.all(staleOrderDeadlines.map((row) => db.from("orders")
-        .update({ requested_due_date: row.requested_due_date })
-        .eq("organization_id", organizationId).eq("id", row.id)));
-    }
-    throwDatabaseError(error, "Não foi possível salvar o pedido inicial.");
-  }
+  if (error) throwDatabaseError(error, "Não foi possível salvar o pedido inicial.");
   return { order: { ...data, workNumber: work?.workNumber || null } };
 }
 
