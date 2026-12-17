@@ -1,12 +1,15 @@
+import { readCalendar } from "../_shared/calendar-read.js";
+import { dateInTimeZone } from "../_shared/production-phases.js";
 /*
  * Endpoint de leitura e manutenção do calendário e das suas configurações.
  * Recebe ações da tela de Planejamento e devolve períodos já preparados para
  * renderização no navegador.
  */
 import { buildCalendarDays } from "../_shared/calendar.js";
+import { planningOrdersWithItems, readByIdChunks, readCalendarProductionUnits, unitCureDates } from "../_shared/calendar-production.js";
 import { getServerConfig } from "../_shared/env.js";
 import { ensurePost, handleError, json, readJson } from "../_shared/http.js";
-import { addDays, normalizeDate } from "../_shared/planner.js";
+import { addDays, normalizeDate } from "../_shared/date-utils.js";
 import { summarizePlanningPeriods } from "../_shared/planning-periods.js";
 import { formatPieceDetails, formatPieceName } from "../_shared/piece-naming.js";
 import { createAdminClient } from "../_shared/supabaseClient.js";
@@ -77,17 +80,6 @@ async function regenerate(db: ReturnType<typeof createAdminClient>, organization
   return records.length;
 }
 
-async function readCalendar(db: ReturnType<typeof createAdminClient>, organizationId: string, startDate: string, endDate: string) {
-  const [{ data: days, error: daysError }, { data: exceptions, error: exceptionsError }, { data: capacity, error: capacityError }] = await Promise.all([
-    db.from("calendar_days").select("date, is_working, capacity_minutes, source, exception_id, note, generated_at").eq("organization_id", organizationId).gte("date", startDate).lte("date", endDate).order("date"),
-    db.from("calendar_exceptions").select("id, name, kind, start_date, end_date, is_working, capacity_minutes, priority, notes, is_active, created_at, updated_at").eq("organization_id", organizationId).eq("is_active", true).lte("start_date", endDate).gte("end_date", startDate).order("start_date").order("priority", { ascending: false }),
-    db.from("v_capacity_daily").select("date, is_working, capacity_minutes, planned_minutes, actual_quantity, occupancy_percent").eq("organization_id", organizationId).gte("date", startDate).lte("date", endDate).order("date"),
-  ]);
-  if (daysError) throw daysError;
-  if (exceptionsError) throw exceptionsError;
-  if (capacityError) throw capacityError;
-  return { days: days || [], exceptions: exceptions || [], capacity: capacity || [] };
-}
 
 function validateActivity(payload: Record<string, unknown>) {
   const name = String(payload.name || "").trim();
@@ -143,7 +135,10 @@ async function deleteActivity(db: ReturnType<typeof createAdminClient>, organiza
 }
 
 async function readPlanningData(db: ReturnType<typeof createAdminClient>, organizationId: string, startDate: string, endDate: string) {
-  const [{ data: orders, error: ordersError }, { data: schedules, error: schedulesError }, { data: units, error: unitsError }, { data: positions, error: positionsError }] = await Promise.all([
+  const { data: organization, error: organizationError } = await db.from("organizations").select("timezone").eq("id", organizationId).maybeSingle();
+  if (organizationError) throw organizationError;
+  const timeZone = organization?.timezone || "America/Sao_Paulo";
+  const [{ data: orders, error: ordersError }, { data: schedules, error: schedulesError }, { data: units, error: unitsError }] = await Promise.all([
     db.from("orders")
       .select("id, order_number, work_id, client_id, start_date, planned_start_date, requested_due_date, planned_end_date, forecast_end_date, status")
       .eq("organization_id", organizationId)
@@ -157,97 +152,77 @@ async function readPlanningData(db: ReturnType<typeof createAdminClient>, organi
       .gte("work_date", startDate)
       .lte("work_date", endDate)
       .order("work_date"),
-    db.from("production_orders")
-      .select("id, order_id, order_item_id, unit_sequence, planned_cast_date, planned_cure_start_date, planned_cure_end_date, planned_finish_date, planned_end_date, forecast_end_date, curing_days, production_minutes_snapshot, status")
-      .eq("organization_id", organizationId)
-      .in("status", ["planned", "in_progress", "done", "pronta"])
-      .lte("planned_cast_date", endDate)
-      .gte("planned_end_date", startDate)
-      .order("planned_cast_date")
-      .limit(10000),
-    Promise.resolve({ data: [], error: null }),
+    readCalendarProductionUnits(db, organizationId, startDate, endDate, timeZone),
   ]);
   if (ordersError) throw ordersError;
   if (schedulesError) throw schedulesError;
   if (unitsError) throw unitsError;
-  if (positionsError) throw positionsError;
 
   const clientIds = [...new Set((orders || []).map((order) => order.client_id).filter(Boolean))];
-  const workIds = [...new Set((orders || []).map((order) => order.work_id).filter(Boolean))];
   const unitIds = (units || []).map((unit) => unit.id);
   const orderItemIds = [...new Set([
     ...(schedules || []).map((schedule) => schedule.order_item_id),
     ...(units || []).map((unit) => unit.order_item_id),
   ].filter(Boolean))];
   const orderIds = (orders || []).map((order) => order.id);
-  const [clientsResult, worksResult, itemsResult, allocationsResult, legacyStartedResult, unitStartedResult] = await Promise.all([
+  const itemFields = "id, order_id, piece_type_id, quantity, production_minutes_snapshot, sequence, observations";
+  // Listas longas de ids vão em lotes para não estourar a URL do PostgREST.
+  const [clientsResult, worksResult, orderItems, legacyStarted, unitStarted] = await Promise.all([
     clientIds.length
       ? db.from("clients").select("id, name").eq("organization_id", organizationId).in("id", clientIds)
       : Promise.resolve({ data: [], error: null }),
-    workIds.length
-      ? db.from("works").select("id, name").eq("organization_id", organizationId).in("id", workIds)
-      : Promise.resolve({ data: [], error: null }),
-    orderItemIds.length
-      ? db.from("order_items").select("id, order_id, piece_type_id, sequence").eq("organization_id", organizationId).in("id", orderItemIds)
-      : Promise.resolve({ data: [], error: null }),
-    unitIds.length
-      ? db.from("allocations").select("production_order_id, mold_position_id, scheduled_date, status").eq("organization_id", organizationId).in("production_order_id", unitIds).in("status", ["planned", "in_progress", "done"]).limit(10000)
-      : Promise.resolve({ data: [], error: null }),
-    orderIds.length
-      ? db.from("production_schedules").select("order_id").eq("organization_id", organizationId).in("order_id", orderIds).in("status", ["in_progress", "done"]).limit(10000)
-      : Promise.resolve({ data: [], error: null }),
-    orderIds.length
-      ? db.from("production_orders").select("order_id").eq("organization_id", organizationId).in("order_id", orderIds).in("status", ["in_progress", "done", "pronta", "scrapped"]).limit(10000)
-      : Promise.resolve({ data: [], error: null }),
+    db.from("works").select("id, work_number, name, client_id, start_date, requested_due_date, status, is_active").eq("organization_id", organizationId).eq("is_active", true).order("name").limit(1000),
+    readByIdChunks(orderIds, (ids: string[]) => db.from("order_items").select(itemFields)
+      .eq("organization_id", organizationId).in("order_id", ids).order("id")),
+    readByIdChunks(orderIds, (ids: string[]) => db.from("production_schedules").select("id, order_id")
+      .eq("organization_id", organizationId).in("order_id", ids).in("status", ["in_progress", "done"]).order("id")),
+    readByIdChunks(orderIds, (ids: string[]) => db.from("production_orders").select("id, order_id")
+      .eq("organization_id", organizationId).in("order_id", ids).in("status", ["in_progress", "done", "pronta", "scrapped"]).order("id")),
   ]);
   if (clientsResult.error) throw clientsResult.error;
   if (worksResult.error) throw worksResult.error;
-  if (itemsResult.error) throw itemsResult.error;
-  if (allocationsResult.error) throw allocationsResult.error;
-  if (legacyStartedResult.error) throw legacyStartedResult.error;
-  if (unitStartedResult.error) throw unitStartedResult.error;
+  // Unidades e programações do período podem apontar para itens de pedidos fora da lista ativa.
+  const loadedItemIds = new Set(orderItems.map((item) => item.id));
+  const [extraItems, extraWorks] = await Promise.all([
+    readByIdChunks(orderItemIds.filter((id) => !loadedItemIds.has(id)), (ids: string[]) => db.from("order_items").select(itemFields)
+      .eq("organization_id", organizationId).in("id", ids).order("id")),
+    // Pedidos ativos de obras inativas mantêm o nome da obra no calendário e no backlog.
+    readByIdChunks((orders || []).map((order) => order.work_id).filter((id) => id && !(worksResult.data || []).some((work) => work.id === id)),
+      (ids: string[]) => db.from("works").select("id, name").eq("organization_id", organizationId).in("id", ids).order("id")),
+  ]);
+  const allItems = [...orderItems, ...extraItems];
 
-  const pieceTypeIds = [...new Set((itemsResult.data || []).map((item) => item.piece_type_id).filter(Boolean))];
-  const itemPositions = [...new Set((allocationsResult.data || []).map((allocation) => allocation.mold_position_id).filter(Boolean))];
-  const [pieceTypesResult, allocatedPositionsResult] = await Promise.all([
+  const pieceTypeIds = [...new Set(allItems.map((item) => item.piece_type_id).filter(Boolean))];
+  const [pieceTypesResult] = await Promise.all([
     pieceTypeIds.length
       ? db.from("piece_types").select("id, code, name, piece_kind, dimension_x_cm, dimension_y_cm, dimension_z_cm, dimensions, custom_fields").eq("organization_id", organizationId).in("id", pieceTypeIds)
       : Promise.resolve({ data: [], error: null }),
-    itemPositions.length
-      ? db.from("mold_positions").select("id, code").eq("organization_id", organizationId).in("id", itemPositions)
-      : Promise.resolve({ data: [], error: null }),
   ]);
   if (pieceTypesResult.error) throw pieceTypesResult.error;
-  if (allocatedPositionsResult.error) throw allocatedPositionsResult.error;
 
   const clientById = new Map((clientsResult.data || []).map((client) => [client.id, client.name]));
-  const workById = new Map((worksResult.data || []).map((work) => [work.id, work.name]));
+  const workById = new Map([...(worksResult.data || []), ...extraWorks].map((work) => [work.id, work.name]));
   const pieceById = new Map((pieceTypesResult.data || []).map((piece) => [piece.id, piece]));
-  const itemById = new Map((itemsResult.data || []).map((item) => [item.id, item]));
-  const positionById = new Map((allocatedPositionsResult.data || []).map((position) => [position.id, position.code]));
-  const allocationByUnit = new Map((allocationsResult.data || []).map((allocation) => [allocation.production_order_id, allocation]));
-  const activePositionCount = (positions || []).filter((position) => position.status !== "em_manutencao").length;
-  const occupancyByDate = new Map<string, Set<string>>();
-  const stepsResult = unitIds.length ? await db.from("production_order_steps")
-    .select("production_order_id, step_kind, planned_start_at, planned_end_at")
-    .eq("organization_id", organizationId).in("production_order_id", unitIds).neq("status", "cancelled").limit(30000)
-    : { data: [], error: null };
-  if (stepsResult.error) throw stepsResult.error;
-  const localDay = (value: string | null) => value ? new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date(value)) : null;
+  const itemById = new Map(allItems.map((item) => [item.id, item]));
+  // Em lotes e paginado: um mês cheio passa de 1000 etapas e o PostgREST cortaria o resto.
+  const steps = await readByIdChunks(unitIds, (ids: string[]) => db.from("production_order_steps")
+    .select("id, production_order_id, step_kind, planned_start_at, planned_end_at")
+    .eq("organization_id", organizationId).in("production_order_id", ids)
+    .in("step_kind", ["preparacao", "concretagem"]).neq("status", "cancelled").order("id"));
+  const stepByUnitAndKind = new Map<string, any>();
+  for (const step of steps) {
+    const key = `${step.production_order_id}|${step.step_kind}`;
+    if (!stepByUnitAndKind.has(key)) stepByUnitAndKind.set(key, step);
+  }
+  const localDay = (value: string | null) => value ? dateInTimeZone(value, timeZone) : null;
   const productionOrders = (units || []).map((unit) => {
     const item = itemById.get(unit.order_item_id);
     const piece = pieceById.get(item?.piece_type_id);
-    const preparation = (stepsResult.data || []).find((step) => step.production_order_id === unit.id && step.step_kind === "preparacao");
-    const casting = (stepsResult.data || []).find((step) => step.production_order_id === unit.id && step.step_kind === "concretagem");
-    const allocation = allocationByUnit.get(unit.id);
-    const positionCode = positionById.get(allocation?.mold_position_id) || null;
-    if (unit.planned_cast_date >= startDate && unit.planned_cast_date <= endDate && positionCode) {
-      const occupied = occupancyByDate.get(unit.planned_cast_date) || new Set<string>();
-      occupied.add(positionCode);
-      occupancyByDate.set(unit.planned_cast_date, occupied);
-    }
+    const preparation = stepByUnitAndKind.get(`${unit.id}|preparacao`);
+    const casting = stepByUnitAndKind.get(`${unit.id}|concretagem`);
     return {
       ...unit,
+      ...unitCureDates(unit),
       preparation_start_date: localDay(preparation?.planned_start_at || null),
       preparation_end_date: localDay(preparation?.planned_end_at || null),
       casting_start_at: casting?.planned_start_at || null,
@@ -258,23 +233,13 @@ async function readPlanningData(db: ReturnType<typeof createAdminClient>, organi
       piece_name: piece ? formatPieceName(piece) : "Peça",
       piece_dimensions: piece ? formatPieceDetails(piece) : "",
       position_code: null,
-      allocation_status: allocation?.status || null,
-      scheduled_date: allocation?.scheduled_date || unit.planned_cast_date,
+      allocation_status: null,
+      scheduled_date: unit.planned_cast_date,
     };
   });
-  const capacityByPositions = [...occupancyByDate.entries()].map(([date, occupied]) => ({
-    date,
-    capacity_positions: activePositionCount,
-    occupied_positions: occupied.size,
-    available_positions: Math.max(0, activePositionCount - occupied.size),
-    occupancy_percent: activePositionCount ? Math.round((occupied.size / activePositionCount) * 100) : 0,
-  })).sort((a, b) => a.date.localeCompare(b.date));
   return {
-    orders: (orders || []).map((order) => ({
-      ...order,
-      work_name: workById.get(order.work_id) || "",
-      client_name: clientById.get(order.client_id) || "",
-    })),
+    works: worksResult.data || [],
+    orders: planningOrdersWithItems(orders || [], orderItems, pieceById, workById, clientById),
     schedules: (schedules || []).map((schedule) => ({
       ...schedule,
       piece_code: pieceById.get(schedule.piece_type_id)?.code || "",
@@ -282,11 +247,12 @@ async function readPlanningData(db: ReturnType<typeof createAdminClient>, organi
       piece_dimensions: pieceById.has(schedule.piece_type_id) ? formatPieceDetails(pieceById.get(schedule.piece_type_id)) : "",
     })),
     productionOrders,
-    capacityByPositions,
-    positions: positions || [],
+    timeZone,
+    capacityByPositions: [],
+    positions: [],
     startedOrderIds: [...new Set([
-      ...(legacyStartedResult.data || []).map((schedule) => schedule.order_id),
-      ...(unitStartedResult.data || []).map((unit) => unit.order_id),
+      ...legacyStarted.map((schedule) => schedule.order_id),
+      ...unitStarted.map((unit) => unit.order_id),
     ])],
   };
 }

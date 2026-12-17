@@ -39,11 +39,12 @@ const orderId=header.orderId ?? header.id;assert.ok(orderId);assert.match(header
 await db.query(`select add_order_piece_item($1,$2::jsonb)`,[org,JSON.stringify({orderId,itemId:item,pieceId:piece,sequence:1,item:{quantity:5},piece:{code:'0000001',name:'Pilar 40x40',pieceKind:'pilar',dimensionXcm:40,dimensionYcm:100,dimensionZcm:40,moldCatalogs:{}},plans:[],planningCalendarDays:[]})]);
 const days=buildCalendarDays({startDate:'2026-01-05',endDate:'2026-04-30',settings:{default_capacity_minutes:480}});
 const scenario=simulateProject({calendarDays:days,orders:[{id:orderId,status:'orcamento',startDate:'2026-01-05',items:[{id:item,pieceTypeId:piece,pieceKind:'pilar',quantity:5,dimensionXcm:40,dimensionYcm:100,dimensionZcm:40,productionMinutesSnapshot:120}]}]});
-for(const unit of scenario.orders[0].units) Object.assign(unit,buildDailyProductionSteps({castDate:unit.castDate,finishDate:unit.finishDate,preparationDates:unit.preparationDates,calendarDays:days,productionMinutes:120}),{plannedEndDate:unit.finishDate});
+for(const unit of scenario.orders[0].units) Object.assign(unit,buildDailyProductionSteps({castDate:unit.castDate,finishDate:unit.finishDate,preparationDates:unit.preparationDates,calendarDays:days,productionMinutes:120}),{plannedEndDate:unit.finishDate,cureStartDate:new Date(Date.parse(unit.castDate+'T00:00:00Z')+86400000).toISOString().slice(0,10),cureEndDate:new Date(Date.parse(unit.castDate+'T00:00:00Z')+unit.curingDays*86400000).toISOString().slice(0,10)});
 const plan=scenario.orders[0];
 const revision=(await db.query('select revision from factory_plan_revisions where organization_id=$1',[org])).rows[0].revision;
 const result=(await db.query(`select commit_factory_simulation($1,$2,$3,$4::jsonb,$5::jsonb) as result`,[org,revision,[orderId],JSON.stringify([{orderId,plan:{effectiveStartDate:plan.units[0].castDate,plannedEndDate:plan.plannedEndDate,forecastEndDate:plan.forecastEndDate,units:plan.units}}]),JSON.stringify(days)])).rows[0].result;
 assert.equal(result.scheduledUnitCount,5);
+assert.equal((await db.query("select count(*)::int as n from production_orders where planned_cure_start_date=planned_cast_date+1 and planned_cure_end_date=planned_cast_date+curing_days")).rows[0].n,5);
 assert.equal((await db.query('select count(*)::int as n from allocations')).rows[0].n,0);
 assert.equal((await db.query("select count(*)::int as n from production_order_steps where step_kind='preparacao'")).rows[0].n,1);
 assert.equal((await db.query('select sum(planned_minutes)::int as n from production_schedules')).rows[0].n,600);

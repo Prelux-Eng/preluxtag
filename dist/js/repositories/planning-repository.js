@@ -83,6 +83,4 @@ export const planningRepository = Object.freeze({
     calendar("delete_activity", { id, startDate, endDate }),
   simulateProduction: (orderIds = []) => invoke("simulate-production", { orderIds }),
   confirmProductionPlan,
-  planOrder: (input) => invoke("plan-order", input),
-  commitOrderPlan: (input) => invoke("commit-order-plan", input),
 });

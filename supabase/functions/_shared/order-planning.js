@@ -1,3 +1,4 @@
+import { addDays, normalizeDate, PlannerError } from "./date-utils.js";
 /*
  * Regras de prazo e etapas por pedido compartilhadas entre as funções de
  * planejamento e operações. Mantém a simulação e o salvamento usando a mesma
@@ -5,11 +6,8 @@
  */
 import { buildCalendarDays } from "./calendar.js";
 import {
-  addDays,
   DEFAULT_POSITION_CODES,
-  normalizeDate,
   planOrder,
-  PlannerError,
 } from "./planner.js";
 
 const DEFAULT_CURING_DAYS = 2;

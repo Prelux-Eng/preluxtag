@@ -21,7 +21,6 @@ export function calendarUnitsFromScenario(scenario, orders = []) {
       piece_code: itemLabels.get(unit.itemId)?.code || "",
       piece_name: itemLabels.get(unit.itemId)?.name || "Peça",
       piece_dimensions: itemLabels.get(unit.itemId)?.dimensions || "",
-      position_code: unit.positionCode,
       planned_cast_date: unit.castDate,
       planned_cure_start_date: unit.cureStartDate,
       planned_cure_end_date: unit.cureEndDate,
@@ -30,7 +29,6 @@ export function calendarUnitsFromScenario(scenario, orders = []) {
       preparation_end_date: unit.preparationEndDate,
       preparation_required: unit.preparationRequired,
       preparation_reason: unit.preparationReason,
-      position_selection_reason: unit.positionSelectionReason,
       production_minutes_snapshot: Number.isSafeInteger(rawMinutes) && rawMinutes > 0 ? rawMinutes : null,
       casting_start_at: casting?.plannedStartAt ?? null,
       casting_end_at: casting?.plannedEndAt ?? null,
@@ -45,8 +43,13 @@ export function calendarUnitsFromScenario(scenario, orders = []) {
 export function calendarProductionEvents(units, date, isWorking) {
   const groups = new Map();
   const add = (kind, unit) => {
-    const key = [kind, unit.order_id, unit.order_item_id, unit.piece_name, unit.piece_dimensions].join("|");
-    const group = groups.get(key) || { kind, value: unit, quantity: 0 };
+    const key = [kind, unit.order_id, unit.order_item_id, unit.piece_name, unit.piece_dimensions, unit.forecast_kind || "confirmed"].join("|");
+    const group = groups.get(key) || { kind, value: kind === "casting" ? {...unit, production_minutes_snapshot:0, casting_start_at:null, casting_end_at:null} : unit, quantity: 0 };
+    if (kind === "casting") {
+      group.value.production_minutes_snapshot += Number(unit.production_minutes_snapshot) || 0;
+      if (unit.casting_start_at && (!group.value.casting_start_at || unit.casting_start_at < group.value.casting_start_at)) group.value.casting_start_at = unit.casting_start_at;
+      if (unit.casting_end_at && (!group.value.casting_end_at || unit.casting_end_at > group.value.casting_end_at)) group.value.casting_end_at = unit.casting_end_at;
+    }
     group.quantity += 1;
     groups.set(key, group);
   };
@@ -59,9 +62,9 @@ export function calendarProductionEvents(units, date, isWorking) {
   return [...groups.values()];
 }
 
-export function visibleCalendarUnits(scenarioUnits, persistedUnits, startedOrderIds) {
+export function visibleCalendarUnits(scenarioUnits, persistedUnits, startedOrderIds, confirmedOrderIds = null) {
   const started = new Set(startedOrderIds);
-  // Apenas unidades de pedidos iniciados vêm do plano persistido. Os demais
-  // vêm do motor novo para impedir datas duplicadas ou obsoletas na previsão.
-  return [...persistedUnits.filter((unit) => started.has(unit.order_id)), ...(scenarioUnits || [])];
+  const confirmed = confirmedOrderIds === null ? null : new Set(confirmedOrderIds);
+  return [...persistedUnits.filter((unit) => started.has(unit.order_id) ||
+    (scenarioUnits == null && unit.status === "planned" && (!confirmed || confirmed.has(unit.order_id)))), ...(scenarioUnits || [])];
 }

@@ -22,7 +22,7 @@
     })();
   </script>
   <script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/addons/":"./vendor/three/addons/"}}</script>
-  <link rel="stylesheet" href="css/prelux.css?v=9" />
+  <link rel="stylesheet" href="css/prelux.css?v=11" />
   <link rel="stylesheet" href="css/planning-print.css?v=2" />
   <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png?v=4" />
   <link rel="icon" type="image/png" sizes="64x64" href="icons/favicon-64.png?v=4" />
@@ -50,7 +50,7 @@
       </div>
     </aside>
     <main>
-      <header class="topbar"><div class="topbar-context" id="topbarContext"><nav class="topbar-crumb" id="topbarCrumb" aria-label="Localização"><span class="topbar-group">Operação</span></nav><h1 id="pageTitle">Pedidos</h1></div><div class="topbar-actions"><button class="theme-toggle" id="themeToggle" type="button" title="Alternar para o tema escuro"><svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg><svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path class="ni-rays" d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><span class="theme-toggle-label">Tema escuro</span></button><div class="pill"><span class="dot"></span><span class="pill-full">Acesso sem login</span><span class="pill-short" aria-hidden="true">Sem login</span></div></div></header>
+      <header class="topbar"><div class="topbar-context" id="topbarContext"><nav class="topbar-crumb" id="topbarCrumb" aria-label="Localização"><span class="topbar-group">Operação</span></nav><h1 id="pageTitle">Pedidos</h1></div><div class="topbar-actions"><span id="syncStatus" class="sync-status" role="status" aria-live="polite">Conectando…</span><button class="theme-toggle" id="themeToggle" type="button" title="Alternar para o tema escuro"><svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg><svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path class="ni-rays" d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><span class="theme-toggle-label">Tema escuro</span></button><div class="pill"><span class="dot"></span><span class="pill-full">Acesso sem login</span><span class="pill-short" aria-hidden="true">Sem login</span></div></div></header>
       <section class="labels-section" id="etiquetasView" role="tabpanel" aria-labelledby="tabEtiquetas" aria-label="Etiquetas dos pedidos" hidden>
 
         <section class="card records-card" id="generatedLabelsCard"><div class="card-head"><div><h3>Etiquetas dos pedidos</h3><small id="generatedLabelCount">Carregando etiquetas do banco…</small></div></div><div class="field full label-print-actor" hidden><label for="labelPrintActor">Responsável pela emissão ou reimpressão</label><input class="input" id="labelPrintActor" maxlength="120" autocomplete="name" placeholder="Informe seu nome antes de baixar ou imprimir etiquetas" /><small class="form-help">Como o sistema ainda não exige login, este nome é informado pelo operador. O registro confirma a solicitação, não que a impressora concluiu a impressão.</small></div><div class="table-wrap"><table class="table"><thead><tr><th>Pedido / unidade</th><th>Peça</th><th>Cliente</th><th>Ações</th></tr></thead><tbody id="generatedLabelsBody"><tr><td colspan="4" class="empty">Nenhuma etiqueta gerada para pedidos até agora.</td></tr></tbody></table></div></section>
@@ -133,7 +133,7 @@
         <div class="activity-form-grid">
           <div class="field full"><label for="activityName">Nome da atividade</label><input class="input" id="activityName" maxlength="160" placeholder="Ex.: Feriado municipal" required /></div>
           <div class="field full"><label for="activityKind">Tipo</label><select class="select" id="activityKind"><option value="feriado">Feriado</option><option value="dia_extra">Dia extra</option><option value="parada">Parada</option><option value="manutencao">Manutenção</option><option value="folga_coletiva">Folga coletiva</option><option value="personalizada">Personalizada</option></select></div>
-          <input id="activityCapacity" type="hidden" value="480" />
+          <div class="field" id="activityCapacityField" hidden><label for="activityCapacity">Capacidade diária (minutos)</label><input class="input" id="activityCapacity" type="number" min="0" max="1440" step="1" value="480" required /></div>
           <div class="field"><label for="activityStart">Início</label><input class="input" id="activityStart" type="date" required /></div>
           <div class="field"><label for="activityEnd">Fim</label><input class="input" id="activityEnd" type="date" required /></div>
           <div class="field full"><label class="check-row"><input id="activityWorking" type="checkbox" /> Produção liberada durante a atividade</label><div class="form-help">Ative para cadastrar um dia extra ou uma atividade que mantém a produção. Desative para feriados, paradas e folgas.</div></div>
@@ -148,26 +148,10 @@
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="calendarSettingsTitle">
       <div class="modal-head"><div><h3 id="calendarSettingsTitle">Semana padrão</h3><p>Defina os dias úteis usados pela programação.</p></div><button class="close-btn" id="closeCalendarSettings" type="button" aria-label="Fechar">×</button></div>
       <form class="day-form" id="calendarSettingsForm">
-        <input id="defaultCapacityMinutes" type="hidden" value="480" />
+        <div class="field"><label for="defaultCapacityMinutes">Capacidade diária padrão (minutos)</label><input class="input" id="defaultCapacityMinutes" type="number" min="0" max="1440" step="1" value="480" required /></div>
         <fieldset class="weekly-rules"><legend>Dias de trabalho</legend><label class="weekday-option"><input type="checkbox" data-weekday="1" checked /> Segunda</label><label class="weekday-option"><input type="checkbox" data-weekday="2" checked /> Terça</label><label class="weekday-option"><input type="checkbox" data-weekday="3" checked /> Quarta</label><label class="weekday-option"><input type="checkbox" data-weekday="4" checked /> Quinta</label><label class="weekday-option"><input type="checkbox" data-weekday="5" checked /> Sexta</label><label class="weekday-option"><input type="checkbox" data-weekday="6" /> Sábado</label><label class="weekday-option"><input type="checkbox" data-weekday="0" /> Domingo</label></fieldset>
         <div class="modal-status" id="calendarSettingsStatus"></div>
         <div class="modal-actions"><button class="btn" id="cancelCalendarSettings" type="button">Cancelar</button><button class="btn primary" id="saveCalendarSettings" type="submit">Salvar configurações</button></div>
-      </form>
-    </div>
-  </div>
-  <div class="modal-backdrop" id="orderPlanModal" hidden>
-    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="orderPlanTitle">
-      <div class="modal-head"><div><h3 id="orderPlanTitle">Planejar pedido</h3><p id="orderPlanSubtitle">Defina as datas e confira a capacidade antes de gravar a programação.</p></div><button class="close-btn" id="closeOrderPlan" type="button" aria-label="Fechar">×</button></div>
-      <form class="day-form" id="orderPlanForm">
-        <div class="activity-form-grid">
-          <div class="field full"><label for="planningOrderSelect">Pedido</label><select class="select" id="planningOrderSelect" required></select></div>
-          <div class="field"><label for="planningOrderStart">Início</label><input class="input" id="planningOrderStart" type="date" required /></div>
-          <div class="field"><label for="planningOrderDue">Prazo solicitado <span>opcional</span></label><input class="input" id="planningOrderDue" type="date" /></div>
-        </div>
-        <div class="modal-status" id="orderPlanStatus"></div>
-        <div class="plan-preview" id="orderPlanPreview" hidden></div>
-        <div class="field full infeasible-choice" id="infeasibleChoice" hidden><label class="check-row"><input id="allowInfeasiblePlan" type="checkbox" /> Gravar mesmo com quantidade sem data planejada</label><div class="form-help">O pedido ficará parcialmente programado. Confira o saldo e o prazo antes de confirmar.</div></div>
-        <div class="modal-actions"><button class="btn" id="cancelOrderPlan" type="button">Fechar</button><button class="btn" id="previewOrderPlan" type="submit">Calcular prévia</button><button class="btn primary" id="commitOrderPlan" type="button" disabled>Confirmar programação</button></div>
       </form>
     </div>
   </div>
@@ -183,6 +167,6 @@
     };
   </script>
   <!-- A composição e a ordem das áreas ficam centralizadas no ponto de entrada. -->
-  <script type="module" src="js/main.js?v=28"></script>
+  <script type="module" src="js/main.js?v=31"></script>
 </body>
 </html>
