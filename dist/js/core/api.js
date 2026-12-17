@@ -1,3 +1,4 @@
+import { markSuccessfulSync } from "./sync-status.js";
 /*
  * Transporte HTTP compartilhado da aplicação.
  *
@@ -53,5 +54,6 @@ export async function invoke(functionName, payload = {}) {
       body?.details || body?.plan || null,
     );
   }
+  if (body && body.ok !== false) markSuccessfulSync();
   return body;
 }

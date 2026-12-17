@@ -1,10 +1,17 @@
+import { renderGanttView } from "./gantt.js";
+import { capacityHeat } from "./capacity.js";
+import { loadPlanningSnapshot } from "./data.js";
 /*
  * Módulo de planejamento da produção.
  * Renderiza as visões do calendário e coordena o planejador de pedidos.
  * Acesso remoto passa pelo repositório; navegação, pelo módulo central.
  */
 import { calendarUnitsFromScenario, calendarProductionEvents, visibleCalendarUnits } from "./scenario-calendar.js";
-import { buildPlanningPrintReport, renderPlanningPrintReport } from "./print-report.js?v=2";
+import { buildPlanningPrintReport, renderPlanningPrintReport } from "./print-report.js?v=3";
+
+import { escapeHtml } from "../../core/html.js";
+import { toast as showToast } from "../../core/toast.js";
+import { addDays, isoDate, dateDistance, formatDateBR, localToday, monthBounds as coreMonthBounds, weekBounds as coreWeekBounds } from "../../core/dates.js";
 
 async function waitForPrintImage(image) {
   if (typeof image.decode === "function") {
@@ -21,28 +28,20 @@ async function waitForPrintImage(image) {
 export function initializePlanning({ planningRepository, operationsRepository, navigate }) {
   const $ = (id) => document.getElementById(id);
   // Mensagens breves da aba usam o toast compartilhado no layout principal.
-  function showToast(message) {
-    const element = $("toast");
-    if (!element) return;
-    element.textContent = String(message ?? "");
-    element.classList.add("show");
-    clearTimeout(showToast.timer);
-    showToast.timer = window.setTimeout(() => element.classList.remove("show"), 3000);
-  }
-
   // Estado da área: dados carregados, visão selecionada e modais atualmente abertos.
   const state = {
     mode: "month",
+    timeZone: "America/Sao_Paulo",
     days: [],
     exceptions: [],
     orders: [],
     works: [],
-    schedules: [],
     productionOrders: [],
     scenario: null,
     scenarioUnits: null,
     selectedQuoteIds: new Set(),
     simulationError: "",
+    loadError: "",
     scenarioDirty: false,
     simulatingScenario: false,
     scenarioInputKey: "",
@@ -53,12 +52,8 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     settings: { default_capacity_minutes: 480, rules: [] },
     selectedDate: null,
     editingActivityId: null,
-    pendingPlan: null,
-    pendingOrderId: null,
-    dragContext: null,
     refreshPromise: null,
     refreshPending: false,
-    refreshRebuildCalendar: false,
     refreshQuiet: true,
     deferredRefresh: null,
     lastResumeRefreshAt: 0,
@@ -76,58 +71,25 @@ export function initializePlanning({ planningRepository, operationsRepository, n
 
   // Formatação de datas, períodos e textos compartilhada pelas três visões.
   // Datas e rótulos: normalizam os valores usados pelo calendário e pelas listas.
-  function escapeHtml(value) {
-    return String(value ?? "").replace(/[&<>"']/g, (character) => ({
-      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-    })[character]);
-  }
-
-  function localToday() {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  }
-
   function anchorDate() {
     if (!$('planningAnchor').value) $('planningAnchor').value = localToday();
     return $('planningAnchor').value;
   }
 
-  function isoDate(date) {
-    return date.toISOString().slice(0, 10);
-  }
-
-  function addDays(value, amount) {
-    const date = new Date(`${value}T00:00:00.000Z`);
-    date.setUTCDate(date.getUTCDate() + amount);
-    return isoDate(date);
-  }
-
-  function dateDistance(start, end) {
-    return Math.round((new Date(`${end}T00:00:00.000Z`) - new Date(`${start}T00:00:00.000Z`)) / 86400000);
-  }
-
   function monthBounds(value = anchorDate()) {
-    const [year, month] = value.split("-").map(Number);
-    return {
-      start: `${year}-${String(month).padStart(2, "0")}-01`,
-      end: isoDate(new Date(Date.UTC(year, month, 0))),
-    };
+    return coreMonthBounds(value);
   }
 
   function weekBounds(value = anchorDate()) {
-    const weekday = new Date(`${value}T00:00:00.000Z`).getUTCDay();
-    const mondayOffset = (weekday + 6) % 7;
-    const start = addDays(value, -mondayOffset);
-    return { start, end: addDays(start, 6) };
+    return coreWeekBounds(value);
   }
 
   function visibleBounds() {
     return state.mode === "week" ? weekBounds() : monthBounds();
   }
 
-  function formatDateBR(value) {
-    const [year, month, day] = String(value || "").split("-");
-    return day && month && year ? `${day}/${month}/${year}` : "—";
+  function orderStatusLabel(status) {
+    return ({ orcamento: "Orçamento", aprovado: "Aprovado", em_producao: "Em produção", atrasado: "Atrasado", concluido: "Concluído", entregue: "Entregue", cancelado: "Cancelado" })[status] || status;
   }
 
   function formatOrder(order) {
@@ -180,16 +142,6 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     return `Obra · ${work.work_number || work.name}${work.work_number ? ` · ${work.name}` : ""} · ${period}`;
   }
 
-  function orderSchedules(orderId) {
-    return state.schedules.filter((schedule) => schedule.order_id === orderId);
-  }
-
-  function scheduleLabel(schedule) {
-    const order = orderById(schedule.order_id);
-    const piece = [schedule.piece_name, schedule.piece_dimensions].filter(Boolean).join(" · ");
-    return `${formatOrder(order)}${piece ? ` · ${piece}` : ""} · ${schedule.planned_quantity} un.`;
-  }
-
   function getDay(date) {
     return state.days.find((day) => day.date === date) || null;
   }
@@ -200,22 +152,13 @@ export function initializePlanning({ planningRepository, operationsRepository, n
       .sort((a, b) => Number(b.priority || 0) - Number(a.priority || 0));
   }
 
-  function schedulesForDate(date) {
-    return state.schedules.filter((schedule) => schedule.work_date === date);
-  }
-
   function productionUnitsForDate(date) {
     return displayUnits().filter((unit) => unit.planned_cast_date === date);
   }
 
   function displayUnits() {
-    return visibleCalendarUnits(state.scenarioUnits, state.productionOrders, state.startedOrderIds);
-  }
-
-  function useLegacyScheduleView() {
-    // Planos pendentes gerados pelo motor antigo não representam a regra atual.
-    // Só fatos já iniciados e a previsão nova entram nas visões.
-    return false;
+    const confirmed = state.orders.filter((order) => ["aprovado", "em_producao", "atrasado"].includes(order.status)).map((order) => order.id);
+    return visibleCalendarUnits(state.scenarioUnits, state.productionOrders, state.startedOrderIds, confirmed);
   }
 
   function capacityStats(date) {
@@ -228,6 +171,10 @@ export function initializePlanning({ planningRepository, operationsRepository, n
 
   function unitOrder(unit) {
     return unit.order_id || "";
+  }
+
+  function forecastClass(unit) {
+    return unit.forecast_kind ? "quote-forecast" : "";
   }
 
   function unitPieceLabel(unit) {
@@ -248,7 +195,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return "";
     return new Intl.DateTimeFormat("pt-BR", {
-      timeZone: state.scenario?.commitContext?.timeZone || "America/Sao_Paulo",
+      timeZone: state.scenario?.timeZone || state.timeZone,
       hour: "2-digit",
       minute: "2-digit",
       hourCycle: "h23",
@@ -272,9 +219,6 @@ export function initializePlanning({ planningRepository, operationsRepository, n
   }
 
   function phaseEventsForDate(date) {
-    if (useLegacyScheduleView()) {
-      return schedulesForDate(date).map((schedule) => ({ kind: "casting", value: schedule, quantity: Number(schedule.planned_quantity) || 0 }));
-    }
     return calendarProductionEvents(displayUnits(), date, Boolean(getDay(date)?.is_working));
   }
 
@@ -285,7 +229,15 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     const reference = order?.order_number || value.order_number || "Pedido";
     const piece = [value.piece_name || "Peça", value.piece_dimensions].filter(Boolean).join(" · ");
     const phase = { preparation: "Preparação", casting: "Concretagem", curing: "Cura", finish: "Acabamento" }[event.kind] || "Produção";
-    return company + " · " + phase + " · Pedido " + reference + " · " + piece + (event.quantity > 1 ? " ×" + event.quantity : "");
+    return (value.forecast_kind === "quote" ? "Orçamento · " : value.forecast_kind ? "Previsão · " : "") + company + " · " + phase + " · Pedido " + reference + " · " + piece + (event.quantity > 1 ? " ×" + event.quantity : "");
+  }
+
+  // Texto curto da barra do Gantt: a linha já diz a fase; o title traz o rótulo completo.
+  function phaseEventShortLabel(event) {
+    const value = event.value;
+    const order = orderById(unitOrder(value));
+    const reference = order?.order_number || value.order_number || "Pedido";
+    return (value.forecast_kind === "quote" ? "Orç. " : "") + reference + (event.quantity > 1 ? " ×" + event.quantity : "");
   }
 
   function showStatus(id, message, isError = false) {
@@ -341,10 +293,8 @@ export function initializePlanning({ planningRepository, operationsRepository, n
         ? ` · concretagem ${castingRange || "em horário cadastrado"}${castingMinutes ? ` · ${formatDurationMinutes(castingMinutes)}` : ""}`
         : "";
       const title = `${phaseEventLabel(event)} · ${formatDateBR(date)}${castingDetails}${value.forecast_kind ? " · previsão sem reserva gravada" : ""}`;
-      const label = !useLegacyScheduleView()
-        ? `${phaseEventLabel(event)}${isCasting && castingMinutes ? ` · ${castingMinutes} min` : ""}`
-        : `${formatOrder(order)} · ${value.piece_name || "produção"} · ${Number(value.planned_quantity)} un.`;
-      return `<span class="calendar-event ${className} ${statusClass} ${value.forecast_kind === "quote" ? "quote-forecast" : ""}" title="${escapeHtml(title)}">${escapeHtml(label)}</span>`;
+      const label = `${phaseEventLabel(event)}${isCasting && castingMinutes ? ` · ${castingMinutes} min` : ""}`;
+      return `<span class="calendar-event ${className} ${statusClass} ${forecastClass(value)}" title="${escapeHtml(title)}">${escapeHtml(label)}</span>`;
     }).join("");
     const remainingEvents = events.length - eventLimit;
     const positionLabel = day.is_working
@@ -354,7 +304,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     const minuteUsage = capacityUsage && Number(capacityUsage.minutesUsed) > 0
       ? `<span class="calendar-day-minutes" title="${escapeHtml(dailyCapacityTitle(date))}">${formatDurationMinutes(capacityUsage.minutesUsed)} de ${formatDurationMinutes(capacityUsage.capacityMinutes)}</span>`
       : "";
-    return `<div class="calendar-day ${nonWorkingClass} ${todayClass} ${selectedClass}" role="button" tabindex="0" data-calendar-date="${date}" title="Abrir ajustes de ${formatDateBR(date)}"><span class="calendar-day-head"><span class="calendar-day-number">${Number(date.slice(-2))}</span><span class="calendar-day-status">${day.is_working ? "útil" : "parado"}</span></span><span class="calendar-day-capacity ${stats.overCapacity ? "position-conflict" : ""}">${positionLabel}</span>${minuteUsage}${activityLabel}<span class="calendar-day-occupancy"><i class="${occupancyClass}" style="width:${width}%"></i></span><div class="calendar-events">${eventRows}${remainingEvents > 0 ? `<span class="calendar-event-more">+${remainingEvents} etapas</span>` : ""}</div></div>`;
+    return `<div class="calendar-day ${nonWorkingClass} ${todayClass} ${selectedClass}" role="button" tabindex="0" data-calendar-date="${date}" title="Abrir ajustes de ${formatDateBR(date)}"><span class="calendar-day-head ${capacityHeat(stats)}"><span class="calendar-day-number">${Number(date.slice(-2))}</span><span class="calendar-day-status">${day.is_working ? "útil" : "parado"}</span></span><span class="calendar-day-capacity ${stats.overCapacity ? "position-conflict" : ""}">${positionLabel}</span>${minuteUsage}${activityLabel}<span class="calendar-day-occupancy"><i class="${occupancyClass}" style="width:${width}%"></i></span><div class="calendar-events">${eventRows}${remainingEvents > 0 ? `<span class="calendar-event-more">+${remainingEvents} etapas</span>` : ""}</div></div>`;
   }
 
   function renderMonth() {
@@ -383,73 +333,10 @@ export function initializePlanning({ planningRepository, operationsRepository, n
   }
 
   function renderGantt() {
-    const { start, end } = monthBounds();
-    const count = dateDistance(start, end) + 1;
-    const unitsInRange = displayUnits().filter((unit) =>
-      (unit.preparation_start_date && unit.preparation_start_date <= end && unit.preparation_end_date >= start)
-      ||
-      (unit.planned_cast_date >= start && unit.planned_cast_date <= end)
-      || (unit.planned_cure_start_date && unit.planned_cure_start_date <= end && unit.planned_cure_end_date >= start)
-      || (unit.planned_finish_date >= start && unit.planned_finish_date <= end)
-    );
-    const ordersWithDates = activeCalendarOrders().filter((order) =>
-      spanOverlaps(order, start, end)
-      || unitsInRange.some((unit) => unit.order_id === order.id)
-      || state.schedules.some((item) => item.order_id === order.id && item.work_date >= start && item.work_date <= end)
-    );
-    const worksWithDates = activeCalendarWorks().filter((work) => spanOverlaps(work, start, end));
-    const template = `--gantt-days:${count}`;
-    const headings = Array.from({ length: count }, (_, index) => {
-      const date = addDays(start, index);
-      const day = getDay(date) || { is_working: false };
-      const stats = capacityStats(date);
-      const capacity = dailyCapacityTitle(date);
-      return `<div class="gantt-cell ${day.is_working ? "" : "off"}" data-calendar-date="${date}" title="${formatDateBR(date)} · ${day.is_working ? `${stats.occupied}/${stats.available} min` : "sem produção"}${capacity ? ` · ${capacity}` : ""}"><span>${Number(date.slice(-2))}</span><small>${day.is_working ? `${stats.occupied}/${stats.available} min` : "—"}</small></div>`;
-    }).join("");
-    let rows = "";
-    const appendRow = (label, getContent, rowClass = "") => {
-      rows += `<div class="gantt-label ${rowClass}">${escapeHtml(label)}</div>`;
-      for (let index = 0; index < count; index += 1) {
-        const date = addDays(start, index);
-        const day = getDay(date) || { is_working: false };
-        const stats = capacityStats(date);
-        rows += `<div class="gantt-cell ${day.is_working ? "" : "off"} ${stats.overCapacity ? "over" : ""}" data-calendar-date="${date}" title="${formatDateBR(date)} · ${day.is_working ? `${stats.occupied}/${stats.available} min` : "sem produção"}">${getContent(date)}</div>`;
-      }
-    };
-    const ganttUnitsFor = (date, kind, positionCode = null) => unitsInRange.filter((unit) => {
-      if (kind === "preparation") return getDay(date)?.is_working && unit.preparation_start_date && date >= unit.preparation_start_date && date <= unit.preparation_end_date && (!positionCode || unit.position_code === positionCode);
-      if (kind === "casting") return unit.planned_cast_date === date && (!positionCode || unit.position_code === positionCode);
-      if (kind === "curing") return unit.planned_cure_start_date && unit.planned_cure_end_date && date >= unit.planned_cure_start_date && date <= unit.planned_cure_end_date;
-      return unit.planned_finish_date === date;
-    });
-    for (const [kind, label, className] of [["preparation", "Preparação", "preparation-work"], ["casting", "Concretagem", "casting-work"]]) {
-      appendRow(label, (date) => ganttUnitsFor(date, kind).map((unit) =>
-        '<span class="gantt-work ' + className + '" title="' + escapeHtml(phaseEventLabel({ kind, value: unit, quantity: 1 })) + '">' + escapeHtml(phaseEventLabel({ kind, value: unit, quantity: 1 })) + '</span>'
-      ).join(""), "phase-label");
-    }
-    rows += `<div class="gantt-stage-heading">Cura · intervalo corrido</div>`;
-    appendRow("Cura", (date) => ganttUnitsFor(date, "curing").map((unit) => {
-      const order = orderById(unit.order_id);
-      return `<span class="gantt-work curing-work ${unit.forecast_kind === "quote" ? "quote-forecast" : ""}" title="${escapeHtml(order?.order_number || "Pedido")} · ${escapeHtml(unitPieceLabel(unit))} · cura de ${formatDateBR(unit.planned_cure_start_date)} a ${formatDateBR(unit.planned_cure_end_date)}">${escapeHtml(order?.order_number || "Pedido")} · ${escapeHtml(unitPieceLabel(unit))}</span>`;
-    }).join(""), "phase-label curing-label");
-    rows += `<div class="gantt-stage-heading">Acabamento · primeiro dia útil após a cura</div>`;
-    appendRow("Acabamento", (date) => ganttUnitsFor(date, "finish").map((unit) => {
-      const order = orderById(unit.order_id);
-      return `<span class="gantt-work finish-work ${unit.forecast_kind === "quote" ? "quote-forecast" : ""}" title="${escapeHtml(order?.order_number || "Pedido")} · ${escapeHtml(unitPieceLabel(unit))} · acabamento">${escapeHtml(order?.order_number || "Pedido")} · ${escapeHtml(unitPieceLabel(unit))}</span>`;
-    }).join(""), "phase-label finish-label");
-    rows += `<div class="gantt-stage-heading">Datas dos pedidos e das obras cadastradas</div>`;
-    for (const order of ordersWithDates) {
-      appendRow(`Pedido · ${order.order_number || "Sem número"}`, (date) => spanContains(order, date) ? '<span class="gantt-order-window" aria-hidden="true"></span>' : "", "order-label");
-    }
-    for (const work of worksWithDates) {
-      appendRow(`Obra · ${work.work_number || work.name}`, (date) => spanContains(work, date) ? '<span class="gantt-work-window" aria-hidden="true"></span>' : "", "work-label");
-    }
-    const hasRows = ordersWithDates.length > 0 || worksWithDates.length > 0;
-    const hasPhaseEvents = !useLegacyScheduleView() ? unitsInRange.length > 0 : state.schedules.length > 0;
-    const empty = hasRows || hasPhaseEvents ? "" : '<div class="gantt-empty">Nenhuma concretagem, etapa, pedido ou obra neste mês.</div>';
-    $('planningCalendarState').className = "calendar-state calendar-gantt-view";
-    $('planningCalendarState').innerHTML = `<div class="gantt-wrap"><div class="gantt-group"><div class="gantt-resource">Etapas de produção<span>${count} dias · capacidade diária em minutos</span></div><div class="gantt-timeline gantt-head" style="${template}"><div class="gantt-label">Etapa / recurso</div>${headings}</div><div class="gantt-timeline" style="${template}">${rows}${empty}</div></div></div>`;
-    $('planningCalendarHeading').textContent = `Gantt · ${new Date(`${start}T00:00:00.000Z`).toLocaleDateString("pt-BR", { month: "long", year: "numeric", timeZone: "UTC" })}`;
+    const view=renderGanttView({...monthBounds(),displayUnits,activeCalendarOrders,activeCalendarWorks,spanOverlaps,spanContains,getDay,capacityStats,dailyCapacityTitle,phaseEventLabel,phaseEventShortLabel,forecastClass});
+    $('planningCalendarState').className="calendar-state calendar-gantt-view";
+    $('planningCalendarState').innerHTML=view.html;
+    $('planningCalendarHeading').textContent=view.title;
   }
 
   // Indicadores de capacidade e conflitos do intervalo atualmente visível.
@@ -464,9 +351,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     const todayStats = today ? capacityStats(today.date) : null;
     const bounds = visibleBounds();
     const exceptionCount = state.exceptions.length;
-    const eventCount = !useLegacyScheduleView()
-      ? displayUnits().filter((unit) => unit.planned_cast_date >= bounds.start && unit.planned_cast_date <= bounds.end).length
-      : state.schedules.reduce((sum, schedule) => sum + (Number(schedule.planned_quantity) || 0), 0);
+    const eventCount = displayUnits().filter((unit) => unit.planned_cast_date >= bounds.start && unit.planned_cast_date <= bounds.end).length;
     const datedOrders = activeCalendarOrders().filter((order) => spanOverlaps(order, bounds.start, bounds.end)).length;
     const datedWorks = activeCalendarWorks().filter((work) => spanOverlaps(work, bounds.start, bounds.end)).length;
     $('planningCalendarSummary').textContent = `${workingDays.length} dias úteis · ${eventCount} ${eventCount === 1 ? "concretagem" : "concretagens"} no período · ${datedOrders} pedido${datedOrders === 1 ? "" : "s"} e ${datedWorks} obra${datedWorks === 1 ? "" : "s"} no período · ${exceptionCount} atividade${exceptionCount === 1 ? "" : "s"} de calendário.`;
@@ -502,7 +387,6 @@ export function initializePlanning({ planningRepository, operationsRepository, n
         date, is_working, capacity_minutes, source, exception_id, note,
       })),
       exceptions: state.exceptions,
-      schedules: state.schedules,
       startedOrderIds: [...state.startedOrderIds].sort(),
       settings: state.settings,
     });
@@ -559,8 +443,8 @@ export function initializePlanning({ planningRepository, operationsRepository, n
       result.innerHTML = '<p class="scenario-empty">Calculando a previsão solicitada…</p>';
       return;
     }
-    if (state.simulationError) {
-      result.innerHTML = `<p class="scenario-error">${escapeHtml(state.simulationError)}</p>`;
+    if (state.loadError || state.simulationError) {
+      result.innerHTML = `<p class="scenario-error">${escapeHtml(state.loadError || state.simulationError)}</p>`;
       return;
     }
     if (state.scenarioDirty) {
@@ -680,10 +564,10 @@ export function initializePlanning({ planningRepository, operationsRepository, n
       state.confirmingScenario = false;
     }
     if (confirmed) {
-      await refreshPlanning({ rebuildCalendar: true, quiet: false });
+      await refreshPlanning({ quiet: false });
       $('planningCalendarCard').scrollIntoView({ behavior: "smooth", block: "start" });
-      const calendarStatus = state.simulationError ? "Calendário aguardando atualização." : "Calendário atualizado automaticamente.";
-      showToast(`${calendarStatus} ${Number(result.scheduledUnitCount || 0)} unidade(s) reservada(s), ${Number(result.waitingUnitCount || 0)} aguardando posição.`);
+      const calendarStatus = state.loadError ? "Calendário aguardando atualização." : "Calendário atualizado automaticamente.";
+      showToast(`${calendarStatus} ${Number(result.scheduledUnitCount || 0)} unidade(s) reservada(s), ${Number(result.waitingUnitCount || 0)} aguardando programação.`);
     } else {
       renderScenario();
     }
@@ -702,12 +586,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
   }
 
   function scheduledCountInVisibleRange(orderId) {
-    if (!useLegacyScheduleView()) {
-      return displayUnits().filter((unit) => unit.order_id === orderId).length;
-    }
-    return state.schedules
-      .filter((schedule) => schedule.order_id === orderId)
-      .reduce((sum, schedule) => sum + (Number(schedule.planned_quantity) || 0), 0);
+    return displayUnits().filter((unit) => unit.order_id === orderId).length;
   }
 
   function renderPlanningBacklog() {
@@ -725,12 +604,13 @@ export function initializePlanning({ planningRepository, operationsRepository, n
       const visibleScheduled = scheduledCountInVisibleRange(order.id);
       const total = (order.items || []).reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
       const details = [
-        order.status ? `Status: ${order.status}` : "",
+        order.status ? `Status: ${orderStatusLabel(order.status)}` : "",
         order.start_date ? `Início: ${formatDateBR(order.start_date)}` : "",
-        order.requested_due_date ? `Prazo: ${formatDateBR(order.requested_due_date)}` : "",
+        order.requested_due_date ? `Prazo solicitado: ${formatDateBR(order.requested_due_date)}` : "",
+        order.forecast_end_date ? `Previsão: ${formatDateBR(order.forecast_end_date)}` : "",
         visibleScheduled ? `${visibleScheduled}${total ? ` de ${total}` : ""} un. programadas no período visível` : "",
       ].filter(Boolean).join(" · ");
-      const explanation = visibleScheduled ? `Programação legada: ${visibleScheduled} unidade(s) aparecem no intervalo selecionado.` : "A previsão é calculada com a fila aprovada; orçamentos entram somente se selecionados.";
+      const explanation = visibleScheduled ? `Programação: ${visibleScheduled} unidade(s) aparecem no intervalo selecionado.` : "A previsão é calculada com a fila aprovada; orçamentos entram somente se selecionados.";
       const action = order.status === "orcamento" ? `<button class="btn" type="button" data-simulate-order-id="${escapeHtml(order.id)}">Incluir na simulação</button>` : "";
       return `<article class="planning-backlog-item"><div class="planning-backlog-item-main"><strong>${escapeHtml(formatOrder(order))}</strong><span>${escapeHtml(details || "Sem datas cadastradas")}</span><small>${escapeHtml(explanation)}</small></div>${action}</article>`;
     }).join("") : `<p class="planning-backlog-empty">${state.orders.length ? "Nenhum pedido aguardando programação. Os pedidos ativos já têm data de término ou estão em produção." : "Nenhum pedido ativo cadastrado. Ao salvar um pedido em PEDIDOS, ele aparecerá aqui automaticamente."}</p>`;
@@ -745,175 +625,6 @@ export function initializePlanning({ planningRepository, operationsRepository, n
   }
 
   // Prévia do pedido: seleciona um pedido, calcula a fila e só depois permite confirmar.
-  function populateOrderSelect(selectedId = "") {
-    const eligible = state.orders.filter((order) => !terminalStatuses.has(order.status) && !state.startedOrderIds.includes(order.id));
-    $('planningOrderSelect').innerHTML = eligible.length
-      ? eligible.map((order) => `<option value="${escapeHtml(order.id)}">${escapeHtml(formatOrder(order))} · ${escapeHtml(order.status)}</option>`).join("")
-      : '<option value="">Nenhum pedido disponível</option>';
-    $('planningOrderSelect').disabled = eligible.length === 0;
-    if (selectedId && eligible.some((order) => order.id === selectedId)) $('planningOrderSelect').value = selectedId;
-    return eligible;
-  }
-
-  function resetPlanPreview() {
-    state.pendingPlan = null;
-    state.pendingOrderId = null;
-    $('orderPlanPreview').hidden = true;
-    $('orderPlanPreview').innerHTML = "";
-    $('infeasibleChoice').hidden = true;
-    $('allowInfeasiblePlan').checked = false;
-    $('commitOrderPlan').disabled = true;
-    showStatus("orderPlanStatus", "");
-  }
-
-  function openOrderPlanner(orderId = "", move = null) {
-    resetPlanPreview();
-    state.dragContext = move;
-    const eligible = populateOrderSelect(orderId);
-    const selected = orderById($('planningOrderSelect').value) || eligible[0] || null;
-    $('planningOrderSelect').disabled = Boolean(move) || eligible.length === 0;
-    if (selected) {
-      $('planningOrderStart').value = move?.startDate || selected.start_date || localToday();
-      $('planningOrderDue').value = move?.dueDate || selected.requested_due_date || "";
-    } else {
-      $('planningOrderStart').value = localToday();
-      $('planningOrderDue').value = "";
-    }
-    $('orderPlanTitle').textContent = move ? "Reprogramar pedido" : "Planejar pedido";
-    $('orderPlanSubtitle').textContent = move
-      ? `Movendo uma programação de ${formatDateBR(move.sourceDate)} para ${formatDateBR(move.targetDate)}. Revise o novo plano antes de gravar.`
-      : "Defina as datas e confira a capacidade antes de gravar a programação.";
-    $('orderPlanModal').hidden = false;
-    if (!eligible.length) showStatus("orderPlanStatus", "Não há pedidos disponíveis para planejar.");
-    if (move && selected) calculateOrderPlan();
-    else setTimeout(() => $('planningOrderSelect').focus(), 0);
-  }
-
-  function closeOrderPlanner() {
-    $('orderPlanModal').hidden = true;
-    state.dragContext = null;
-    resetPlanPreview();
-  }
-
-  function renderPlan(plan, order) {
-    const queueMessages = (plan.queueWarnings || []).flatMap((entry) =>
-      (entry.conflicts || []).map((conflict) => `Pedido ${entry.orderNumber || entry.orderId}: ${conflict.message}`)
-    ).slice(0, 5);
-    const requiresConfirmation = !plan.feasible || queueMessages.length > 0;
-    const statusText = plan.feasible
-      ? queueMessages.length ? "A fila tem outros pedidos com prazo inviável" : "Cabe no prazo solicitado"
-      : "Plano inviável no prazo atual";
-    const itemRows = (plan.items || []).map((item) => `<li>${escapeHtml(item.code || item.name || "Item")}: ${Number(item.plannedQuantity || 0)} un. programadas${Number(item.remainingQuantity || 0) ? ` · <strong>${Number(item.remainingQuantity)} un. sem data</strong>` : ""}</li>`).join("");
-    const conflictText = [
-      ...(plan.conflicts || []).map((conflict) => conflict.message || (conflict.type === "deadline" ? `${Number(conflict.remainingQuantity || 0)} unidades excedem a capacidade até o prazo.` : `Capacidade excedida em ${formatDateBR(conflict.date)}.`)),
-      ...queueMessages,
-    ].join(" ");
-    const previousEnd = order?.planned_end_date ? formatDateBR(order.planned_end_date) : "sem programação";
-    const nextEnd = plan.plannedEndDate ? formatDateBR(plan.plannedEndDate) : "sem data calculada";
-    const timedUnits = (plan.units || []).filter((unit) => unit.steps?.length);
-    const formatLocalTime = (value) => value
-      ? new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "short" }).format(new Date(value))
-      : "a definir";
-    const phaseRows = timedUnits.slice(0, 8).map((unit) => {
-      const casting = unit.steps.find((step) => step.stepKind === "concretagem");
-      const curing = unit.steps.find((step) => step.stepKind === "cura");
-      const finishing = unit.steps.find((step) => step.stepKind === "acabamento");
-      const finishingLabel = finishing?.plannedEndAt
-        ? `acabamento até ${formatLocalTime(finishing.plannedEndAt)}`
-        : finishing?.plannedStartAt
-          ? `acabamento previsto em ${formatLocalTime(finishing.plannedStartAt)}`
-          : "acabamento a definir";
-      return `<li><strong>Concretagem</strong> ${formatLocalTime(casting?.plannedStartAt)}–${formatLocalTime(casting?.plannedEndAt)} · cura até ${formatLocalTime(curing?.plannedEndAt)} · ${finishingLabel}</li>`;
-    }).join("");
-    const phasePreview = phaseRows
-      ? `<div class="plan-phases"><strong>Etapas do prazo</strong><p>Concretagem, cura e acabamento; a preparação por tipo e seção antecede a concretagem quando necessária.</p><ul>${phaseRows}</ul>${timedUnits.length > 8 ? `<span>Mostrando 8 de ${timedUnits.length} unidades.</span>` : ""}</div>`
-      : "";
-    const shift = state.dragContext
-      ? `<p>Data da atividade: ${formatDateBR(state.dragContext.sourceDate)} → ${formatDateBR(state.dragContext.targetDate)}. Início do pedido: ${formatDateBR(order?.start_date)} → ${formatDateBR(plan.startDate)}; prazo: ${order?.requested_due_date ? formatDateBR(order.requested_due_date) : "sem prazo"} → ${plan.dueDate ? formatDateBR(plan.dueDate) : "sem prazo"}; fim planejado: ${previousEnd} → ${nextEnd}.</p>`
-      : `<p>Fim estimado: ${nextEnd}${plan.dueDate ? ` · prazo solicitado ${formatDateBR(plan.dueDate)}` : " · sem prazo solicitado"}.</p>`;
-    $('orderPlanPreview').innerHTML = `<h4>${escapeHtml(statusText)}</h4><div class="plan-summary-grid"><div><strong>${Number(plan.totalRequestedQuantity || 0)}</strong><span>unidades solicitadas</span></div><div><strong>${Number(plan.totalPlannedQuantity || 0)}</strong><span>unidades programadas</span></div><div><strong>${escapeHtml(plan.plannedEndDate ? formatDateBR(plan.plannedEndDate) : "—")}</strong><span>fim estimado</span></div></div><p>${escapeHtml(formatOrder(order))}</p>${shift}<ul>${itemRows || "<li>Não há itens para programar neste pedido.</li>"}</ul>${phasePreview}${requiresConfirmation ? `<div class="plan-warning">${escapeHtml(conflictText || "A capacidade não atende ao pedido dentro do período calculado.")} Se confirmar, o sistema gravará as programações possíveis da fila.</div>` : ""}`;
-    $('orderPlanPreview').hidden = false;
-    $('infeasibleChoice').hidden = !requiresConfirmation;
-    $('allowInfeasiblePlan').checked = false;
-    $('commitOrderPlan').textContent = requiresConfirmation ? "Confirmar programação da fila" : "Confirmar programação";
-    $('commitOrderPlan').disabled = requiresConfirmation;
-  }
-
-  async function calculateOrderPlan(event) {
-    event?.preventDefault();
-    const orderId = $('planningOrderSelect').value;
-    const startDate = $('planningOrderStart').value;
-    const requestedDueDate = $('planningOrderDue').value || null;
-    const button = $('previewOrderPlan');
-    if (!orderId) return showStatus("orderPlanStatus", "Selecione um pedido.", true);
-    if (!startDate || (requestedDueDate && requestedDueDate < startDate)) return showStatus("orderPlanStatus", "Informe um início e um prazo válido.", true);
-    button.disabled = true;
-    button.textContent = "Calculando…";
-    resetPlanPreview();
-    showStatus("orderPlanStatus", "Atualizando as datas do calendário e calculando capacidade e prazo.");
-    try {
-      const rangeEnd = requestedDueDate || addDays(startDate, 365);
-      await planningRepository.rebuildCalendar(startDate, rangeEnd);
-      const result = await planningRepository.planOrder({ orderId, startDate, requestedDueDate });
-      const plan = result.plan || result;
-      if (result.queueWarnings?.length) {
-        plan.queueWarnings = result.queueWarnings;
-      }
-      state.pendingPlan = plan;
-      state.pendingOrderId = orderId;
-      renderPlan(plan, orderById(orderId));
-      showStatus("orderPlanStatus", "Prévia calculada no servidor. Confirme para gravar o novo plano.");
-      syncCommitButton();
-    } catch (error) {
-      const detailPlan = error.details?.schedules ? error.details : error.details?.plan;
-      if (detailPlan) {
-        state.pendingPlan = detailPlan;
-        state.pendingOrderId = orderId;
-        renderPlan(detailPlan, orderById(orderId));
-        showStatus("orderPlanStatus", error.message || "A prévia encontrou um conflito.", true);
-        syncCommitButton();
-      } else {
-        showStatus("orderPlanStatus", error.message || "Não foi possível calcular o plano.", true);
-      }
-    } finally {
-      button.disabled = false;
-      button.textContent = "Calcular prévia";
-    }
-  }
-
-  function syncCommitButton() {
-    const plan = state.pendingPlan;
-    const requiresConfirmation = Boolean(plan && (!plan.feasible || plan.queueWarnings?.length));
-    $('commitOrderPlan').disabled = !plan || (requiresConfirmation && !$('allowInfeasiblePlan').checked);
-  }
-
-  async function commitOrderPlan() {
-    const plan = state.pendingPlan;
-    const orderId = state.pendingOrderId;
-    if (!plan || !orderId) return;
-    if ((!plan.feasible || plan.queueWarnings?.length) && !$('allowInfeasiblePlan').checked) return showStatus("orderPlanStatus", "Marque a confirmação para gravar as programações possíveis da fila.", true);
-    const button = $('commitOrderPlan');
-    const oldText = button.textContent;
-    button.disabled = true;
-    button.textContent = "Gravando…";
-    try {
-      await planningRepository.commitOrderPlan({
-        orderId,
-        startDate: $('planningOrderStart').value,
-        requestedDueDate: $('planningOrderDue').value || null,
-        allowInfeasible: !plan.feasible || Boolean(plan.queueWarnings?.length),
-      });
-      closeOrderPlanner();
-      await refreshPlanning();
-      showToast("Programação do pedido atualizada.");
-    } catch (error) {
-      showStatus("orderPlanStatus", error.message || "Não foi possível gravar a programação.", true);
-    } finally {
-      button.textContent = oldText;
-      syncCommitButton();
-    }
-  }
-
   // Edição de calendário: dia útil, exceções, atividades e configurações semanais.
   // Modais de calendário: exceções de dias, atividades e semana padrão.
   function openCalendarDay(date) {
@@ -960,12 +671,19 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     $('activityStart').value = activity?.start_date || presetDate || visibleBounds().start;
     $('activityEnd').value = activity?.end_date || presetDate || visibleBounds().start;
     $('activityWorking').checked = Boolean(activity?.is_working);
-    $('activityCapacity').value = activity?.is_working ? 480 : 0;
+    $('activityCapacity').value = activity?.is_working ? activity.capacity_minutes ?? state.settings.default_capacity_minutes : state.settings.default_capacity_minutes;
+    syncActivityCapacity();
     $('activityNotes').value = activity?.notes || "";
     $('deleteCalendarActivity').hidden = !activity;
     showStatus("calendarActivityStatus", "");
     $('calendarActivityModal').hidden = false;
     setTimeout(() => $('activityName').focus(), 0);
+  }
+
+  function syncActivityCapacity() {
+    const working = $('activityWorking').checked;
+    $('activityCapacityField').hidden = !working;
+    $('activityCapacity').disabled = !working;
   }
 
   function closeCalendarActivity() {
@@ -982,7 +700,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
       state.settings = result.settings ? { ...result.settings, rules: result.rules || [] } : state.settings;
       const settings = result.settings || {};
       const rules = new Map((result.rules || []).map((rule) => [Number(rule.weekday), rule]));
-      $('defaultCapacityMinutes').value = 480;
+      $('defaultCapacityMinutes').value = settings.default_capacity_minutes ?? 480;
       document.querySelectorAll("[data-weekday]").forEach((input) => {
         const weekday = Number(input.dataset.weekday);
         const rule = rules.get(weekday);
@@ -1001,11 +719,12 @@ export function initializePlanning({ planningRepository, operationsRepository, n
 
   async function saveCalendarSettings(event) {
     event.preventDefault();
-    const defaultCapacityMinutes = 480;
+    const defaultCapacityMinutes = Number($('defaultCapacityMinutes').value);
+    if (!Number.isInteger(defaultCapacityMinutes) || defaultCapacityMinutes < 0 || defaultCapacityMinutes > 1440) return showStatus("calendarSettingsStatus", "Informe uma capacidade inteira entre 0 e 1440 minutos.", true);
     const rules = [...document.querySelectorAll("[data-weekday]")].map((input) => ({
       weekday: Number(input.dataset.weekday),
       isWorking: input.checked,
-      capacityMinutes: input.checked ? 480 : 0,
+      capacityMinutes: input.checked ? defaultCapacityMinutes : 0,
     }));
     const payload = { defaultCapacityMinutes, rules };
     const button = $('saveCalendarSettings');
@@ -1029,12 +748,10 @@ export function initializePlanning({ planningRepository, operationsRepository, n
   function refreshPlanning(options = {}) {
     if (options instanceof Event) options = {};
     const nextOptions = {
-      rebuildCalendar: options.rebuildCalendar !== false,
       quiet: options.quiet === true,
     };
     if (state.refreshPromise) {
       state.refreshPending = true;
-      state.refreshRebuildCalendar ||= nextOptions.rebuildCalendar;
       state.refreshQuiet &&= nextOptions.quiet;
       return state.refreshPromise;
     }
@@ -1044,17 +761,15 @@ export function initializePlanning({ planningRepository, operationsRepository, n
         state.refreshPending = false;
         await refreshPlanningNow(currentOptions);
         currentOptions = {
-          rebuildCalendar: state.refreshRebuildCalendar,
           quiet: state.refreshQuiet,
         };
-        state.refreshRebuildCalendar = false;
         state.refreshQuiet = true;
       } while (state.refreshPending);
     })().finally(() => { state.refreshPromise = null; });
     return state.refreshPromise;
   }
 
-  async function refreshPlanningNow({ rebuildCalendar = true, quiet = false } = {}) {
+  async function refreshPlanningNow({ quiet = false } = {}) {
     const stateContainer = $('planningCalendarState');
     const config = window.PRELUX_CONFIG || {};
     if (!config.supabaseUrl || !config.supabaseAnonKey) {
@@ -1068,31 +783,15 @@ export function initializePlanning({ planningRepository, operationsRepository, n
       stateContainer.innerHTML = '<div><strong>Carregando calendário…</strong><p>Buscando capacidade, exceções e programações.</p></div>';
     }
     try {
-      if (rebuildCalendar) await planningRepository.rebuildCalendar(range.start, range.end);
-      const [calendar, planning, settings, operations] = await Promise.all([
-        planningRepository.getCalendar(range.start, range.end),
-        planningRepository.getPlanningData(range.start, range.end),
-        planningRepository.getCalendarSettings(),
-        operationsRepository.getOperationsData().catch(() => null),
-      ]);
+      const {calendar,planning,settings,orders,works}=await loadPlanningSnapshot(planningRepository,operationsRepository,range);
       state.lastResumeRefreshAt = Date.now();
       if (state.confirmingScenario) return;
+      state.loadError = "";
+      state.timeZone = planning.timeZone || state.timeZone;
       state.days = calendar.days || [];
       state.exceptions = calendar.exceptions || [];
-      const previousOrdersById = new Map(state.orders.map((order) => [order.id, order]));
-      const operationOrders = operations?.orders || [];
-      const operationOrderById = new Map(operationOrders.map((order) => [order.id, order]));
-      const planningOrders = planning.orders || [];
-      const planningOrderIds = new Set(planningOrders.map((order) => order.id));
-      state.orders = [
-        ...planningOrders.map((order) => {
-          const fallbackOrder = operationOrderById.get(order.id) || (!operations ? previousOrdersById.get(order.id) : null) || {};
-          return { ...fallbackOrder, ...order, work_id: order.work_id || fallbackOrder.work_id, work_name: order.work_name || fallbackOrder.work_name || "", client_name: order.client_name || fallbackOrder.client_name || "" };
-        }),
-        ...(operations ? operationOrders : state.orders).filter((order) => !planningOrderIds.has(order.id)),
-      ];
-      if (operations) state.works = operations.works || [];
-      state.schedules = planning.schedules || [];
+      state.orders = orders;
+      state.works = works;
       state.unitPlanningAvailable = Array.isArray(planning.productionOrders);
       state.productionOrders = planning.productionOrders || [];
       state.startedOrderIds = planning.startedOrderIds || [];
@@ -1103,20 +802,15 @@ export function initializePlanning({ planningRepository, operationsRepository, n
       ));
       const nextScenarioInputKey = scenarioInputKey();
       const inputsChanged = Boolean(previousScenarioInputKey) && previousScenarioInputKey !== nextScenarioInputKey;
-      const scenarioAlreadyValid = Boolean(state.scenario) && !state.scenarioDirty && !state.simulationError && state.scenarioInputKey === nextScenarioInputKey;
       if (inputsChanged) {
         invalidateScenario();
       }
       renderCalendar();
-      // Só re-simula quando ainda não há cenário válido para estes dados ou quando os dados realmente mudaram.
-      if (!scenarioAlreadyValid && (!quiet || inputsChanged || !state.scenario)) {
-        await simulateSelectedOrders({ preserveWhileLoading: quiet && Boolean(state.scenario) });
-      }
     } catch (error) {
+      state.loadError = error.message || "Não foi possível carregar o planejamento.";
       if (quiet && state.days.length) return;
       state.scenario = null;
       state.scenarioUnits = null;
-      state.simulationError = error.message || "Não foi possível carregar o planejamento.";
       state.scenarioDirty = false;
       renderScenario();
       stateContainer.className = "calendar-placeholder";
@@ -1175,7 +869,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
         startDate,
         endDate,
         isWorking: $('activityWorking').checked,
-        capacityMinutes: $('activityWorking').checked ? 480 : 0,
+        capacityMinutes: $('activityWorking').checked ? Number($('activityCapacity').value) : 0,
         notes: $('activityNotes').value.trim(),
       });
       closeCalendarActivity();
@@ -1204,7 +898,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
   }
 
   // Controles de navegação e eventos DOM conectados uma única vez na inicialização.
-  // Interações: navegação entre períodos, seleção de modo e reagendamento por arraste.
+  // Interações: navegação entre períodos, seleção de modo e ajustes de calendário.
   function changePeriod(direction) {
     const date = new Date(`${anchorDate()}T00:00:00.000Z`);
     if (state.mode === "week") date.setUTCDate(date.getUTCDate() + direction * 7);
@@ -1223,12 +917,6 @@ export function initializePlanning({ planningRepository, operationsRepository, n
   }
 
   function handleCalendarClick(event) {
-    const orderEvent = event.target.closest("[data-order-event]");
-    if (orderEvent) {
-      event.preventDefault();
-      showToast("Consulte a previsão no cenário acima. A confirmação da nova fila estará disponível após a integração de produção.");
-      return;
-    }
     const activityButton = event.target.closest("[data-day-action]");
     if (activityButton) {
       const activity = state.exceptions.find((item) => item.id === activityButton.dataset.activityId);
@@ -1242,50 +930,6 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     if (day) openCalendarDay(day.dataset.calendarDate);
   }
 
-  function handleDragStart(event) {
-    const item = event.target.closest('[data-order-event][draggable="true"]');
-    if (!item) return;
-    const { orderEvent, workDate } = item.dataset;
-    const payload = JSON.stringify({ orderId: orderEvent, sourceDate: workDate });
-    event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData("text/plain", payload);
-  }
-
-  function handleDragOver(event) {
-    const day = event.target.closest("[data-calendar-date]");
-    if (!day) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "move";
-    day.classList.add("drag-over");
-  }
-
-  function handleDragLeave(event) {
-    const day = event.target.closest("[data-calendar-date]");
-    if (day && !day.contains(event.relatedTarget)) day.classList.remove("drag-over");
-  }
-
-  async function handleDrop(event) {
-    const day = event.target.closest("[data-calendar-date]");
-    if (!day) return;
-    event.preventDefault();
-    day.classList.remove("drag-over");
-    let dropped;
-    try { dropped = JSON.parse(event.dataTransfer.getData("text/plain")); } catch { return; }
-    if (!dropped.orderId || !dropped.sourceDate || dropped.sourceDate === day.dataset.calendarDate) return;
-    const order = orderById(dropped.orderId);
-    if (!order) return showToast("O pedido não está disponível neste período.");
-    if (state.startedOrderIds.includes(dropped.orderId)) return showToast("Este pedido já tem produção iniciada ou concluída e não pode ser replanejado.");
-    const delta = dateDistance(dropped.sourceDate, day.dataset.calendarDate);
-    const newStart = addDays(order.start_date, delta);
-    const newDue = order.requested_due_date ? addDays(order.requested_due_date, delta) : "";
-    openOrderPlanner(dropped.orderId, {
-      sourceDate: dropped.sourceDate,
-      targetDate: day.dataset.calendarDate,
-      startDate: newStart,
-      dueDate: newDue,
-    });
-  }
-
   // Eventos da tela ficam reunidos no final; as funções acima não registram
   // ouvintes até que esta área seja inicializada pelo ponto de entrada.
   document.querySelectorAll("[data-calendar-mode]").forEach((button) => button.addEventListener("click", () => setCalendarMode(button.dataset.calendarMode)));
@@ -1295,12 +939,12 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     button.disabled = true;
     button.textContent = "Preparando calendário…";
     try {
-      // Atualiza a fila antes de imprimir para não exportar datas de uma
-      // simulação antiga ou de um mês que ficou aberto na tela.
+      // Atualiza os dados confirmados antes de imprimir, sem recalcular a fila.
       await refreshPlanning();
-      if (state.simulationError) throw new Error(state.simulationError);
-      const productionPeriods = state.startedOrderIds.length
-        ? (await planningRepository.getPlanningPeriods(state.startedOrderIds)).periods
+      if (state.loadError) throw new Error(state.loadError);
+      const reportOrderIds = state.orders.filter((order) => ["aprovado", "em_producao", "atrasado"].includes(order.status)).map((order) => order.id);
+      const productionPeriods = reportOrderIds.length
+        ? (await planningRepository.getPlanningPeriods(reportOrderIds)).periods
         : [];
       const report = buildPlanningPrintReport({
         orders: state.orders,
@@ -1343,8 +987,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
   $('planningPrevious').addEventListener("click", () => changePeriod(-1));
   $('planningNextPeriod').addEventListener("click", () => changePeriod(1));
   $('planningNextBtn').addEventListener("click", () => {
-    navigate("pedidos");
-    window.dispatchEvent(new CustomEvent("prelux:labels:select"));
+    navigate("etiquetas");
   });
   $('planningActivityBtn').addEventListener("click", () => openCalendarActivity());
   $('planningSettingsBtn').addEventListener("click", openCalendarSettings);
@@ -1371,16 +1014,6 @@ export function initializePlanning({ planningRepository, operationsRepository, n
       openCalendarDay(event.target.dataset.calendarDate);
     }
   });
-  // A gravação e o arraste do plano antigo ficam inativos até a confirmação
-  // transacional do motor novo. As visões desta etapa são somente leitura.
-  $('planningOrderSelect').addEventListener("change", () => {
-    const order = orderById($('planningOrderSelect').value);
-    resetPlanPreview();
-    if (order) {
-      $('planningOrderStart').value = order.start_date || localToday();
-      $('planningOrderDue').value = order.requested_due_date || "";
-    }
-  });
   function planningViewIsActive() {
     return !$('planningView').hidden && document.visibilityState === "visible";
   }
@@ -1388,7 +1021,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
   function planningInteractionIsActive() {
     const active = document.activeElement;
     const editingField = active && $('planningView').contains(active) && active.matches("input, select, textarea");
-    const openDialog = ["calendarDayModal", "calendarActivityModal", "calendarSettingsModal", "orderPlanModal"]
+    const openDialog = ["calendarDayModal", "calendarActivityModal", "calendarSettingsModal"]
       .some((id) => !$(id).hidden);
     return Boolean(
       editingField
@@ -1412,7 +1045,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     if (!planningViewIsActive() || planningInteractionIsActive()) return;
     if (Date.now() - state.lastResumeRefreshAt < 5_000) return;
     state.lastResumeRefreshAt = Date.now();
-    refreshPlanning({ rebuildCalendar: false, quiet: true });
+    refreshPlanning({ quiet: true });
   }
 
   $('planningView').addEventListener("focusout", () => {
@@ -1425,18 +1058,18 @@ export function initializePlanning({ planningRepository, operationsRepository, n
   });
   window.addEventListener("prelux:operations:changed", () => {
     if (state.confirmingScenario) {
-      state.deferredRefresh = { rebuildCalendar: false, quiet: true };
+      state.deferredRefresh = { quiet: true };
       return;
     }
     invalidateScenario();
     renderCalendar();
-    requestPlanningRefresh({ rebuildCalendar: false, quiet: true });
+    requestPlanningRefresh({ quiet: true });
   });
   // A navegação sinaliza a abertura da aba; atualizamos o calendário nesse momento.
   window.addEventListener("prelux:planning:open", () => refreshPlanning());
   window.setInterval(() => {
     if (!planningViewIsActive() || planningInteractionIsActive()) return;
-    refreshPlanning({ rebuildCalendar: false, quiet: true });
+    refreshPlanning({ quiet: true });
   }, 30_000);
   window.addEventListener("focus", refreshPlanningOnResume);
   document.addEventListener("visibilitychange", refreshPlanningOnResume);
@@ -1469,7 +1102,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
   $('calendarActivityForm').addEventListener("submit", saveCalendarActivity);
   $('deleteCalendarActivity').addEventListener("click", () => deleteCalendarActivity(state.editingActivityId));
   $('calendarDayActivities').addEventListener("click", handleCalendarClick);
-  $('activityWorking').addEventListener("change", () => { $('activityCapacity').value = $('activityWorking').checked ? 480 : 0; });
+  $('activityWorking').addEventListener("change", syncActivityCapacity);
   $('closeCalendarSettings').addEventListener("click", closeCalendarSettings);
   $('cancelCalendarSettings').addEventListener("click", closeCalendarSettings);
   bindBackdropClose("calendarSettingsModal", closeCalendarSettings);

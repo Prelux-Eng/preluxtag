@@ -1,4 +1,5 @@
 # Segredos e configurações locais
+.team-prelux/runs/
 .env
 .env.*
 !.env.example

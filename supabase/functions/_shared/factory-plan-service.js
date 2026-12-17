@@ -166,7 +166,7 @@ export function reconcileFactoryPlan({ db, organizationId }) {
 }
 
 /** Salva os prazos calculados para todos os pedidos completos da simulação. */
-async function persistEstimatedDueDates({ db, organizationId, scenario, affectedOrderIds = [], affectedWorkIds = [] }) {
+export async function persistEstimatedDueDates({ db, organizationId, scenario, affectedOrderIds = [], affectedWorkIds = [] }) {
   const plans = Array.isArray(scenario?.orders) ? scenario.orders : [];
   const orderIds = [...new Set([
     ...plans.map((plan) => plan.orderId).filter(Boolean),
@@ -174,7 +174,7 @@ async function persistEstimatedDueDates({ db, organizationId, scenario, affected
   ])];
   if (!orderIds.length && !affectedWorkIds.length) return {};
   const currentResult = await db.from("orders")
-    .select("id, work_id, requested_due_date, status, is_active")
+    .select("id, work_id, forecast_end_date, status, is_active")
     .eq("organization_id", organizationId)
     .in("id", orderIds.length ? orderIds : ["00000000-0000-0000-0000-000000000000"]);
   if (currentResult.error) {
@@ -191,8 +191,8 @@ async function persistEstimatedDueDates({ db, organizationId, scenario, affected
     const dueDate = complete ? (plan.forecastEndDate || plan.plannedEndDate) : null;
     estimatedDueDates[plan.orderId] = dueDate;
     const current = currentById.get(plan.orderId);
-    if (!current || current.requested_due_date === dueDate) continue;
-    updates.push(db.from("orders").update({ requested_due_date: dueDate })
+    if (!current || current.forecast_end_date === dueDate) continue;
+    updates.push(db.from("orders").update({ forecast_end_date: dueDate })
       .eq("organization_id", organizationId).eq("id", plan.orderId));
   }
 
@@ -201,42 +201,6 @@ async function persistEstimatedDueDates({ db, organizationId, scenario, affected
     throw new FactorySimulationError("O Planejamento foi calculado, mas não foi possível gravar um ou mais prazos.", 500);
   }
 
-  const workIds = [...new Set([
-    ...(currentResult.data || []).map((order) => order.work_id).filter(Boolean),
-    ...affectedWorkIds.filter(Boolean),
-  ])];
-  if (!workIds.length) return estimatedDueDates;
-
-  const [linkedOrdersResult, worksResult] = await Promise.all([
-    db.from("orders").select("work_id, requested_due_date")
-      .eq("organization_id", organizationId).eq("is_active", true)
-      .in("work_id", workIds).in("status", ["orcamento", "aprovado", "em_producao", "atrasado"]),
-    db.from("works").select("id, requested_due_date")
-      .eq("organization_id", organizationId).in("id", workIds),
-  ]);
-  if (linkedOrdersResult.error || worksResult.error) {
-    throw new FactorySimulationError("Os prazos dos pedidos foram calculados, mas o prazo da obra não pôde ser atualizado.", 500);
-  }
-
-  const dueDatesByWork = new Map();
-  for (const order of linkedOrdersResult.data || []) {
-    const dates = dueDatesByWork.get(order.work_id) || [];
-    dates.push(order.requested_due_date || null);
-    dueDatesByWork.set(order.work_id, dates);
-  }
-  const workById = new Map((worksResult.data || []).map((work) => [work.id, work]));
-  const workUpdates = [];
-  for (const workId of workIds) {
-    const dates = dueDatesByWork.get(workId) || [];
-    const dueDate = dates.length && dates.every(Boolean) ? dates.sort().at(-1) : null;
-    if (workById.get(workId)?.requested_due_date === dueDate) continue;
-    workUpdates.push(db.from("works").update({ requested_due_date: dueDate })
-      .eq("organization_id", organizationId).eq("id", workId));
-  }
-  const updatedWorks = await Promise.all(workUpdates);
-  if (updatedWorks.some((result) => result.error)) {
-    throw new FactorySimulationError("Os prazos dos pedidos foram calculados, mas o prazo da obra não pôde ser atualizado.", 500);
-  }
   return estimatedDueDates;
 }
 

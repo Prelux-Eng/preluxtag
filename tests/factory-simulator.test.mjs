@@ -80,6 +80,38 @@ test("versão técnica controla duração da preparação e densidade",()=>{
  const plan=simulate([order("A",[piece(1)],{engineeringParameters:{preparationWorkdays:3,castingWorkdays:1,curingCalendarDays:2,finishingWorkdays:1,maxCastingsPerWorkday:4,maximumOrderCalendarDays:90,castingStartTime:"08:00",concreteDensityKgM3:3000}})]).orders[0];
  assert.equal(plan.units[0].castDate,"2026-01-08");assert.equal(plan.totalWeightKg,480);
 });
+
+test("preparação fica nos dias úteis imediatamente anteriores à concretagem, após a fila", () => {
+  const result = simulate([order("A", [piece(8, { productionMinutesSnapshot: 480 })]), order("B", [piece(1)], { approvedAt: "2026-01-02" })]);
+  const next = result.orders[1].units[0];
+  assert.equal(next.castDate, "2026-01-22");
+  assert.deepEqual(next.preparationDates, ["2026-01-15", "2026-01-16", "2026-01-19", "2026-01-20", "2026-01-21"]);
+});
+
+test("agrupamento A/B/A mantém a primeira ocorrência e não intercala outro pedido", () => {
+  const result = simulate([
+    order("A", [piece(1, { id: "a1", sequence: 1, productionMinutesSnapshot: 480 }), piece(1, { id: "b", sequence: 2, dimensionXcm: 30, productionMinutesSnapshot: 480 }), piece(1, { id: "a2", sequence: 3, dimensionYcm: 200, productionMinutesSnapshot: 480 })]),
+    order("B", [piece(1)], { approvedAt: "2026-01-02" }),
+  ]);
+  assert.deepEqual(result.orders[0].units.map((unit) => unit.itemId), ["a1", "a2", "b"]);
+  assert.deepEqual(result.orders[0].units.map((unit) => unit.castDate), ["2026-01-12", "2026-01-13", "2026-01-14"]);
+  assert.equal(result.orders[0].units.filter((unit) => unit.preparationRequired).length, 2);
+  assert.ok(result.orders[1].units[0].castDate >= "2026-01-14");
+});
+
+test("FIFO reserva primeiro o prioritário e encaixa o próximo nos minutos restantes", () => {
+  const result = simulate([order("A", [piece(1, { productionMinutesSnapshot: 480 })]), order("B", [piece(1)], { approvedAt: "2026-01-02" })], {
+    existingReservations: [{ scheduledDate: "2026-01-12", status: "done", productionMinutesSnapshot: 120 }],
+  });
+  assert.equal(result.orders[0].units[0].castDate, "2026-01-13");
+  assert.equal(result.orders[1].units[0].castDate, "2026-01-12");
+});
+test("pedido prioritário com início futuro não bloqueia datas anteriores", () => {
+ const result=simulate([order("A",[piece(1)],{startDate:"2026-02-02"}),order("B",[piece(1)],{approvedAt:"2026-01-02"})]);
+ assert.deepEqual(result.orders.map(o=>o.orderId),["A","B"]);
+ assert.equal(result.orders[0].units[0].castDate,"2026-02-09");
+ assert.equal(result.orders[1].units[0].castDate,"2026-01-12");
+});
 test("programação respeita o dia atual e mantém início contratual",()=>{
  const plan=simulate([order("A",[piece(1)])],{earliestSchedulingDate:"2026-01-12"}).orders[0];
  assert.equal(plan.startDate,"2026-01-05");assert.equal(plan.units[0].preparationStartDate,"2026-01-12");assert.equal(plan.units[0].castDate,"2026-01-19");
@@ -163,6 +195,9 @@ test("API de simulação não grava e respeita concretagem de unidade retirada",
     now: new Date("2026-01-05T12:00:00.000Z"),
   });
   assert.equal(writes, 0);
+  assert.equal(result.timeZone, "America/Sao_Paulo");
+  assert.equal(result.orders[0].units[0].cureStartDate, "2026-01-13");
+  assert.equal(result.orders[0].units[0].cureEndDate, "2026-01-14");
   assert.deepEqual(result.orders.map((entry) => [entry.orderId, entry.units[0].castDate]), [
     ["approved", "2026-01-12"], ["quoted", "2026-01-12"],
   ]);
@@ -176,6 +211,16 @@ test("API de simulação não grava e respeita concretagem de unidade retirada",
   assert.equal(result.orders[0].units[0].steps[2].plannedStartAt, "2026-01-12T11:00:00.000Z");
   assert.equal(result.orders[0].units[0].steps[2].durationMinutes, 2 * 24 * 60);
   assert.equal(result.orders[0].units[0].steps[3].plannedStartAt, "2026-01-15T10:30:00.000Z");
+  const rescheduledWithoutDeadlineInput = await simulateProductionOrders({
+    db, organizationId: "org", input: { orderIds: ["quoted"], orderId: "quoted", startDate: "2026-01-06" },
+    now: new Date("2026-01-05T12:00:00.000Z"),
+  });
+  assert.equal(rescheduledWithoutDeadlineInput.orders.find((entry) => entry.orderId === "quoted").requestedDueDate, "2026-04-05");
+  const rescheduledWithClearedDeadline = await simulateProductionOrders({
+    db, organizationId: "org", input: { orderIds: ["quoted"], orderId: "quoted", startDate: "2026-01-06", requestedDueDate: "" },
+    now: new Date("2026-01-05T12:00:00.000Z"),
+  });
+  assert.equal(rescheduledWithClearedDeadline.orders.find((entry) => entry.orderId === "quoted").requestedDueDate, null);
   assert.deepEqual(result.orders[0].externalAdjustments, [{
     reason: "Manutenção elétrica",
     occurredOn: "2026-01-02",

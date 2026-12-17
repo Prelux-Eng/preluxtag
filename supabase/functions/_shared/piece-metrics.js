@@ -3,7 +3,7 @@
  * O cálculo oficial fica no domínio de Engenharia e pode ser usado sem
  * importar o planejador, o banco ou qualquer transporte.
  */
-import { PlannerError } from "./planner.js";
+import { PlannerError } from "./date-utils.js";
 import {
   calculatePieceMetrics as calculateEngineeringPieceMetrics,
   EngineeringValidationError,

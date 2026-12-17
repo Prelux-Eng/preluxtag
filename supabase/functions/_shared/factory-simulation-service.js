@@ -6,7 +6,7 @@
  * não são reprogramadas; suas alocações permanecem como capacidade ocupada.
  */
 import { buildCalendarDays } from "./calendar.js";
-import { addDays, normalizeDate } from "./planner.js";
+import { addDays, normalizeDate } from "./date-utils.js";
 import { validateEngineeringParameters } from "./engineering-domain.js";
 import { simulateProject } from "./project-domain.js";
 import { buildDailyProductionSteps } from "./production-phases.js";
@@ -153,7 +153,9 @@ export async function simulateProductionOrders({ db, organizationId, input = {},
   const schedulableOrders = candidateOrders.filter((order) => !startedOrderIds.includes(order.id)).map((order) =>
     input.orderId === order.id && input.startDate ? {
       ...order, start_date: normalizeDate(input.startDate, "início da simulação"),
-      requested_due_date: input.requestedDueDate ? normalizeDate(input.requestedDueDate, "prazo da simulação") : null,
+      requested_due_date: Object.hasOwn(input, "requestedDueDate")
+        ? (input.requestedDueDate ? normalizeDate(input.requestedDueDate, "prazo da simulação") : null)
+        : order.requested_due_date,
     } : order
   );
   if (!schedulableOrders.length && input.allowEmpty !== true) {
@@ -301,6 +303,9 @@ export async function simulateProductionOrders({ db, organizationId, input = {},
         productionMinutesSnapshot: unit.productionMinutesSnapshot,
         plannedEndDate: unit.finishDate,
         ...phases,
+        // Datas civis para calendário; steps mantêm os horários validados no banco.
+        cureStartDate: addDays(unit.castDate, 1),
+        cureEndDate: addDays(unit.castDate, curingDays),
       });
     }
   }
@@ -314,6 +319,7 @@ export async function simulateProductionOrders({ db, organizationId, input = {},
 
   return {
     ...scenario,
+    timeZone,
     selectedOrderIds: requestedIds,
     fixedStartedOrderCount: startedOrderIds.length,
     generatedAt: new Date().toISOString(),

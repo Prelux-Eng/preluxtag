@@ -17,6 +17,17 @@ function scenario(orderId, castDate, forecastEndDate, status = "aprovado") {
   };
 }
 
+test("PDF usa reservas confirmadas sem exigir uma nova simulação", () => {
+  const report = buildPlanningPrintReport({
+    orders: [{ id: "A", status: "aprovado" }],
+    productionPeriods: [{ order_id: "A", planned_start_date: "2026-12-14", forecast_end_date: "2026-12-18", complete: true }],
+  });
+  assert.equal(report.entries[0].kind, "confirmed");
+  assert.equal(report.entries[0].startDate, "2026-12-14");
+  assert.equal(report.entries[0].endDate, "2026-12-18");
+  assert.match(renderPlanningPrintReport(report), /Reserva confirmada/);
+});
+
 test("PDF mostra quando um pedido termina e o seguinte começa, mesmo entre meses", () => {
   const report = buildPlanningPrintReport({
     orders: [

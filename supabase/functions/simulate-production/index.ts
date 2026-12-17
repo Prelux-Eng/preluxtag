@@ -5,7 +5,7 @@
 import { getServerConfig } from "../_shared/env.js";
 import { ensurePost, handleError, json, readJson } from "../_shared/http.js";
 import { FactorySimulationError, simulateProductionOrders } from "../_shared/factory-simulation-service.js";
-import { PlannerError } from "../_shared/planner.js";
+import { PlannerError } from "../_shared/date-utils.js";
 import { createAdminClient } from "../_shared/supabaseClient.js";
 
 async function handler(request: Request) {
@@ -20,7 +20,7 @@ async function handler(request: Request) {
       input: { ...input, allowEmpty: true },
     });
     const { commitContext: _internalContext, ...publicScenario } = scenario;
-    return json({ ok: true, scenario: publicScenario });
+    return json({ ok: true, timeZone: scenario.timeZone, scenario: publicScenario });
   } catch (error) {
     if (error instanceof FactorySimulationError || error instanceof PlannerError) {
       return json({ error: error.message, details: error.details ?? null }, error.status ?? 422);
