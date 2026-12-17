@@ -1,0 +1,76 @@
+{
+    "version":  "2.0.0",
+    "tasks":  [
+                  {
+                      "label":  "Equipe PRELUX: login Claude Code (WSL)",
+                      "type":  "shell",
+                      "command":  "/home/prelux/.local/bin/claude",
+                      "args":  [
+
+                               ],
+                      "options":  {
+                                      "cwd":  "${workspaceFolder}"
+                                  },
+                      "presentation":  {
+                                           "reveal":  "always",
+                                           "panel":  "dedicated"
+                                       },
+                      "problemMatcher":  [
+
+                                         ]
+                  },
+                  {
+                      "label":  "Equipe PRELUX: revisão pelo Codex",
+                      "type":  "shell",
+                      "command":  "codex.exe",
+                      "args":  [
+                                   "exec",
+                                   "--sandbox",
+                                   "read-only",
+                                   "--ephemeral",
+                                   "Revise o diff atual do PRELUX e os arquivos novos relacionados. Leia AGENTS.md e os arquivos relevantes. Procure regressões concretas, compatibilidade com chamadas existentes, segurança dos dados de produção e casos de borda. Não altere arquivos nem execute publicação. Reporte apenas problemas concretos, com gravidade, arquivo e linha, cenário, impacto e correção mínima. Se não encontrar problemas, diga o que permaneceu sem verificação."
+                               ],
+                      "options":  {
+                                      "cwd":  "${workspaceFolder}"
+                                  },
+                      "presentation":  {
+                                           "reveal":  "always",
+                                           "panel":  "dedicated",
+                                           "focus":  false
+                                       },
+                      "problemMatcher":  [
+
+                                         ]
+                  },
+                  {
+                      "label":  "Equipe PRELUX: revisão pelo Claude",
+                      "type":  "shell",
+                      "command":  "/home/prelux/.local/bin/claude -p --permission-mode plan 'Revise o diff atual do PRELUX e os arquivos novos relacionados. Leia AGENTS.md e os arquivos relevantes. Procure regressões concretas, compatibilidade com chamadas existentes, segurança dos dados de produção e casos de borda. Não altere arquivos nem execute publicação. Reporte apenas problemas concretos, com gravidade, arquivo e linha, cenário, impacto e correção mínima. Se não encontrar problemas, diga o que permaneceu sem verificação.' < /dev/null",
+                      "args":  [
+
+                               ],
+                      "options":  {
+                                      "cwd":  "${workspaceFolder}"
+                                  },
+                      "presentation":  {
+                                           "reveal":  "always",
+                                           "panel":  "dedicated",
+                                           "focus":  false
+                                       },
+                      "problemMatcher":  [
+
+                                         ]
+                  },
+                  {
+                      "label":  "Equipe PRELUX: revisão cruzada (Codex + Claude)",
+                      "dependsOn":  [
+                                        "Equipe PRELUX: revisão pelo Codex",
+                                        "Equipe PRELUX: revisão pelo Claude"
+                                    ],
+                      "dependsOrder":  "parallel",
+                      "problemMatcher":  [
+
+                                         ]
+                  }
+              ]
+}

@@ -4,6 +4,9 @@
  * As etiquetas de pedidos concluídos vêm do Supabase. O editor avulso e seu
  * histórico local continuam disponíveis para uso fora desse fluxo.
  */
+import { escapeHtml } from "../../core/html.js";
+import { toast } from "../../core/toast.js";
+
 export function initializeLabels({ operationsRepository } = {}) {
 const $ = (id) => document.getElementById(id);
     const template = new Image();
@@ -20,7 +23,7 @@ const $ = (id) => document.getElementById(id);
     // Persistência local: o histórico de etiquetas fica no navegador atual.
     const getRecords = () => { try{return JSON.parse(localStorage.getItem(key)||'[]')}catch{return[]} };
     const setRecords = (items) => localStorage.setItem(key, JSON.stringify(items));
-    const showToast = (msg) => { const t=$('toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(showToast.timer); showToast.timer=setTimeout(()=>t.classList.remove('show'),2600); };
+    const showToast = (message) => toast(message, { duration: 2600 });
     async function recordGeneratedLabelPrints(records){
       const printedBy=$('labelPrintActor').value.trim();
       if(!printedBy){$('labelPrintActor').focus();throw new Error('Informe o responsável pela emissão ou reimpressão.');}
@@ -77,7 +80,6 @@ const $ = (id) => document.getElementById(id);
     function resetForm(){ activeGenerated=null;setGeneratedMode(false);$('pieceForm').reset(); fields.quantity.value=1; editingKey=null; $('saveBtn').textContent='Salvar peça'; previewIndex=1; updateNotesCounter(); updatePreview(); }
     // Atualiza a tabela de histórico a partir dos registros salvos localmente.
     function renderRecords(){ const q=$('search').value.toLowerCase().trim();const all=getRecords();const rows=all.filter(r=>`${recordBase(r)} ${recordRange(r)} ${r.client} ${r.notes}`.toLowerCase().includes(q));$('recordCount').textContent=`${all.length} registro${all.length===1?'':'s'} salvo${all.length===1?'':'s'} neste navegador`; $('recordsBody').innerHTML=rows.length?rows.map(r=>`<tr><td>${escapeHtml(recordRange(r))}</td><td>${recordQuantity(r)}</td><td>${escapeHtml(r.client||'—')}</td><td>${escapeHtml(r.notes||'—')}</td><td><div class="row-actions"><button class="icon-btn" data-action="load" data-key="${encodeURIComponent(recordKey(r))}">Editar</button><button class="icon-btn" data-action="png" data-key="${encodeURIComponent(recordKey(r))}">PNG</button><button class="icon-btn" data-action="delete" data-key="${encodeURIComponent(recordKey(r))}">Excluir</button></div></td></tr>`).join(''):`<tr><td colspan="5" class="empty">Nenhuma peça encontrada.</td></tr>`; }
-    function escapeHtml(v){return String(v).replace(/[&<>'"]/g,s=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[s]))}
     function renderGeneratedLabels(){
       const visible=generatedLabels.filter(label=>!generatedOrderId||label.order_id===generatedOrderId);
       document.querySelector('.label-print-actor').hidden=visible.length===0;

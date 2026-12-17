@@ -39,7 +39,7 @@ function dateTimeFormatter(timeZone) {
   }
 }
 
-function zonedDateTimeToUtc(date, time, timeZone) {
+export function zonedDateTimeToUtc(date, time, timeZone) {
   if (!DATE_RE.test(date) || !TIME_RE.test(time)) fail("Data ou hora de concretagem inválida.");
   const [year, month, day] = date.split("-").map(Number);
   const [hour, minute] = time.split(":").map(Number);
@@ -61,7 +61,7 @@ function zonedDateTimeToUtc(date, time, timeZone) {
   fail("O horário local escolhido não existe nesse fuso horário.");
 }
 
-function dateInTimeZone(instant, timeZone) {
+export function dateInTimeZone(instant, timeZone) {
   const parts = Object.fromEntries(dateTimeFormatter(timeZone).formatToParts(new Date(instant))
     .filter((part) => part.type !== "literal")
     .map((part) => [part.type, part.value]));

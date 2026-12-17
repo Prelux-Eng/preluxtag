@@ -1,3 +1,6 @@
+import { saveOrderDelayAdjustment } from "../_shared/delay-adjustment-service.js";
+import { workForecasts } from "../_shared/order-deadlines.js";
+import { readAllPages } from "../_shared/calendar-production.js";
 /*
  * Endpoint das telas de Cadastros.
  * Valida formulários, calcula métricas das peças e delega persistência ao
@@ -159,12 +162,15 @@ function buildMoldCombinations(catalog: any[]) {
 }
 
 async function readOperationsData(db: any, organizationId: string) {
+  const { data: organization, error: organizationError } = await db.from("organizations").select("timezone").eq("id", organizationId).maybeSingle();
+  if (organizationError) throwDbError(organizationError, "Não foi possível consultar o fuso da unidade.");
+  const timeZone = organization?.timezone || "America/Sao_Paulo";
   const [clientsResult, worksResult, ordersResult, piecesResult, moldsResult, compatResult, preparationsResult, allocationsResult, catalogResult, pieceMoldsResult, positionsResult] = await Promise.all([
     db.from("clients").select("id, name, document, contact_name, phone, email, address, is_active")
       .eq("organization_id", organizationId).eq("is_active", true).order("name").limit(1000),
     db.from("works").select("id, work_number, name, client_id, address, responsible_name, start_date, requested_due_date, status, observations, is_active, created_at, updated_at")
       .eq("organization_id", organizationId).eq("is_active", true).order("name").limit(1000),
-    db.from("orders").select("id, order_number, work_id, client_id, start_date, requested_due_date, planned_end_date, status, observations, is_active, created_at, updated_at")
+    db.from("orders").select("id, order_number, work_id, client_id, start_date, requested_due_date, forecast_end_date, planned_end_date, status, observations, is_active, created_at, updated_at")
       .eq("organization_id", organizationId).eq("is_active", true).order("start_date", { ascending: false }).limit(1000),
     db.from("piece_types").select("id, category_id, code, name, piece_kind, dimension_x_cm, dimension_y_cm, dimension_z_cm, dimensions, volume_cm3, weight_kg, volume_m3, production_minutes_per_unit, initial_stock_quantity, stock_minimum_quantity, observations, custom_fields, is_active")
       .eq("organization_id", organizationId).order("code").limit(1000),
@@ -226,6 +232,15 @@ async function readOperationsData(db: any, organizationId: string) {
   const fabio2Available = fabio2Results.every((result) => !result.error);
   if (labelsResult.error) throwDbError(labelsResult.error, "Não foi possível carregar as etiquetas dos pedidos.");
 
+  // Paginado: acima de 1000 ajustes o PostgREST cortaria o histórico dos pedidos mais antigos.
+  let delayAdjustments: any[] = [];
+  try {
+    delayAdjustments = await readAllPages(() => db.from("delay_adjustments")
+      .select("id, order_id, reason, occurred_on, impact_days, previous_forecast_end, adjusted_forecast_end, recorded_by, created_at")
+      .eq("organization_id", organizationId).order("created_at", {ascending:false}).order("id"));
+  } catch (adjustmentsError) {
+    throwDbError(adjustmentsError, "Não foi possível carregar os ajustes de prazo.");
+  }
   const clients = clientsResult.data || [];
   const works = worksResult.data || [];
   const pieces = piecesResult.data || [];
@@ -295,11 +310,13 @@ async function readOperationsData(db: any, organizationId: string) {
     }))
     : [];
   return {
+    delayAdjustments: delayAdjustments || [],
     schemaVersion: fabio2Available ? 5 : 4,
+    timeZone,
     fabio2Available,
     fabio2UnavailableReason: fabio2Available ? null : "A migration 009 não está instalada ou suas tabelas não estão disponíveis.",
     clients,
-    works: works.map((work: any) => ({ ...work, client_name: clientById.get(work.client_id) || "" })),
+    works: workForecasts(works, ordersResult.data || []).map((work: any) => ({ ...work, client_name: clientById.get(work.client_id) || "" })),
     orders: (ordersResult.data || []).map((order: any) => ({
       ...order,
       client_name: clientById.get(order.client_id) || "",
@@ -515,7 +532,7 @@ async function handler(request: Request) {
         address: textValue(input.address, "o endereço", 300),
         responsibleName: textValue(input.responsibleName, "o responsável", 180),
         startDate: dateValue(input.startDate, "data de início", true),
-        requestedDueDate: null,
+        requestedDueDate: dateValue(input.requestedDueDate, "prazo solicitado", true),
         status: enumValue(input.status, WORK_STATUSES, "planejamento", "Status da obra"),
         observations: textValue(input.observations, "as observações", 1000),
       };
@@ -523,43 +540,15 @@ async function handler(request: Request) {
         throw badRequest("A data prevista da obra não pode ser anterior ao início.");
       }
       let previousStartDate: string | null = null;
-      let previousDueDate: string | null = null;
       if (record.id) {
         const { data: previousWork, error: previousError } = await db.from("works")
           .select("start_date, requested_due_date").eq("organization_id", organizationId).eq("id", record.id).maybeSingle();
         if (previousError) throwDbError(previousError, "Não foi possível consultar a obra antes da atualização.");
         previousStartDate = previousWork?.start_date || null;
-        previousDueDate = previousWork?.requested_due_date || null;
-      }
-      const startDateChanged = record.id !== null && previousStartDate !== record.startDate;
-      // O prazo vem do planejamento. Preserve-o em alterações cadastrais simples;
-      // uma mudança de início limpa a previsão antiga para que o motor a recalcule.
-      record.requestedDueDate = startDateChanged ? null : previousDueDate;
-      if (record.startDate && record.requestedDueDate && record.requestedDueDate < record.startDate) {
-        throw badRequest("A data calculada da obra não pode ser anterior ao início.");
-      }
-      let staleOrderDeadlines: Array<{ id: string; requested_due_date: string }> = [];
-      if (startDateChanged && record.startDate) {
-        const staleOrdersResult = await db.from("orders").select("id, requested_due_date")
-          .eq("organization_id", organizationId).eq("work_id", record.id)
-          .lt("requested_due_date", record.startDate);
-        if (staleOrdersResult.error) throwDbError(staleOrdersResult.error, "Não foi possível preparar o recálculo do prazo da obra.");
-        staleOrderDeadlines = (staleOrdersResult.data || []).filter((order: any) => order.requested_due_date);
-        if (staleOrderDeadlines.length) {
-          const clearResult = await db.from("orders").update({ requested_due_date: null })
-            .eq("organization_id", organizationId).in("id", staleOrderDeadlines.map((order) => order.id));
-          if (clearResult.error) throwDbError(clearResult.error, "Não foi possível liberar as previsões antigas da obra.");
-        }
+        if (!Object.hasOwn(input, "requestedDueDate")) record.requestedDueDate = previousWork?.requested_due_date || null;
       }
       const { data, error } = await db.rpc("save_work_record", { p_org_id: organizationId, p_record: record });
-      if (error) {
-        if (staleOrderDeadlines.length) {
-          await Promise.all(staleOrderDeadlines.map((order) => db.from("orders")
-            .update({ requested_due_date: order.requested_due_date })
-            .eq("organization_id", organizationId).eq("id", order.id)));
-        }
-        throwDbError(error, "Não foi possível salvar a obra.");
-      }
+      if (error) throwDbError(error, "Não foi possível salvar a obra.");
       let planning: Record<string, unknown> | null = null;
       if (record.id && previousStartDate !== (data?.start_date || null)) {
         try {
@@ -601,7 +590,7 @@ async function handler(request: Request) {
         workId: workId || null,
         clientId,
         startDate: inheritedStartDate || dateValue(input.startDate, "data de início")!,
-        requestedDueDate: null,
+        requestedDueDate: dateValue(input.requestedDueDate, "prazo solicitado", true),
         status: enumValue(input.status, ORDER_STATUSES, "orcamento", "Status do pedido"),
         observations: textValue(input.observations, "as observações", 1000),
       };
@@ -609,7 +598,7 @@ async function handler(request: Request) {
         throw badRequest("O prazo do pedido não pode ser anterior ao início.");
       }
       const previousOrderResult = order.id
-        ? await db.from("orders").select("status, order_number")
+        ? await db.from("orders").select("status, order_number, requested_due_date")
           .eq("organization_id", organizationId).eq("id", order.id).maybeSingle()
         : { data: null, error: null };
       if (previousOrderResult.error) throwDbError(previousOrderResult.error, "Não foi possível conferir o status atual do pedido.");
@@ -617,6 +606,7 @@ async function handler(request: Request) {
       // mesmo que um cliente modificado tente enviar outro pelo formulário.
       if (order.id && previousOrderResult.data) {
         order.orderNumber = previousOrderResult.data.order_number || order.orderNumber;
+        if (!Object.hasOwn(input, "requestedDueDate")) order.requestedDueDate = previousOrderResult.data.requested_due_date || null;
       }
       if ((!previousOrderResult.data || previousOrderResult.data.status === "orcamento")
         && ["aprovado", "em_producao", "concluido", "atrasado", "entregue"].includes(order.status)) {
@@ -751,16 +741,9 @@ async function handler(request: Request) {
         adjustedForecastEndDate: dateValue(input.adjustedForecastEndDate, "nova data prevista")!,
         recordedBy: textValue(input.recordedBy, "o responsável", 180) || null,
       };
-      const { data, error } = await db.rpc("save_delay_adjustment", {
-        p_org_id: organizationId,
-        p_order_id: record.orderId,
-        p_reason: record.reason,
-        p_occurred_on: record.occurredOn,
-        p_adjusted_forecast_end: record.adjustedForecastEndDate,
-        p_recorded_by: record.recordedBy,
-      });
-      if (error) throwDbError(error, "Não foi possível registrar o ajuste manual do prazo.");
-      return json({ ok: true, adjustment: data });
+      try {
+        return json({ok:true, ...await saveOrderDelayAdjustment(db, organizationId, record)});
+      } catch(error) { throwDbError(error, "Não foi possível registrar o ajuste manual do prazo."); }
     }
 
     if (action === "save_piece_type") {

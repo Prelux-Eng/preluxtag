@@ -31,3 +31,19 @@ test("previsão substitui plano antigo pendente e conserva apenas pedidos inicia
   assert.deepEqual(visibleCalendarUnits(forecast,persisted,["iniciado"]),[persisted[1],forecast[0]]);
   assert.deepEqual(visibleCalendarUnits(null,persisted,["iniciado"]),[persisted[1]]);
 });
+
+test("sem cenário, reservas planned aparecem sem incluir canceladas ou pedidos fora da fila", () => {
+  const confirmed = { order_id: "ativo", status: "planned" };
+  const started = { order_id: "iniciado", status: "in_progress" };
+  const persisted = [confirmed, started, { order_id: "cancelado", status: "planned" }, { order_id: "ativo", status: "cancelled" }];
+  assert.deepEqual(visibleCalendarUnits(null, persisted, ["iniciado"], ["ativo"]), [confirmed, started]);
+  assert.deepEqual(visibleCalendarUnits([], persisted, ["iniciado"], ["ativo"]), [started]);
+});
+
+test("eventos mantêm reservas e hipóteses em grupos visualmente distintos", () => {
+  const confirmed = { order_id: "A", order_item_id: "i1", planned_cast_date: "2026-01-12", status: "planned" };
+  const events = calendarProductionEvents([confirmed, { ...confirmed, forecast_kind: "quote", status: "forecast" }], "2026-01-12", true);
+  assert.equal(events.length, 2);
+  assert.equal(events[0].value.forecast_kind, undefined);
+  assert.equal(events[1].value.forecast_kind, "quote");
+});
