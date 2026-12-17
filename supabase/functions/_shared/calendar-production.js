@@ -19,7 +19,7 @@ export async function readByIdChunks(ids, buildQuery, chunkSize = 100) {
 /** Lê todas as páginas de 1000 linhas; `buildQuery()` deve ordenar por coluna única. */
 export async function readAllPages(buildQuery) {
   const rows = [];
-  for (let offset = 0; offset < 100000; offset += 1000) {
+  for (let offset = 0; ; offset += 1000) {
     const { data, error } = await buildQuery().range(offset, offset + 999);
     if (error) throw error;
     rows.push(...(data || []));

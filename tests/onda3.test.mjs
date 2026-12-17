@@ -32,6 +32,7 @@ test('leituras repetidas usam planning.works sem bootstrap nem rebuild',async()=
  for(let i=0;i<2;i++){const result=await loadPlanningSnapshot(repo,ops,{start:'2026-01-01',end:'2026-01-31'});assert.equal(result.orders[0].items[0].quantity,2);assert.deepEqual(result.works,[]);}
  assert.equal(operations,0);
  repo.getPlanningData=async()=>({orders:[{id:'o'}]});
+ repo.getCalendar=async()=>({days:[{date:'2026-01-01'}]});
  assert.deepEqual((await loadPlanningSnapshot(repo,ops,{})).works,[{id:'w'}]);assert.equal(operations,1);
 });
 test('calendário sem dias persistidos reflete imediatamente regra semanal e exceção',async()=>{

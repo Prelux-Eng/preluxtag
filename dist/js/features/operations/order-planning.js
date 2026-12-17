@@ -33,7 +33,7 @@ export function renderOrderPlanning(order, units, {localDateKey, productionStepL
       }).join("");
       return `<section class="order-section"><h4>${key ? dateBR(key) : "Sem data planejada"}</h4><div class="table-wrap"><table class="operations-table"><thead><tr><th>Etapa</th><th>Unidades</th><th>Horário</th><th>Situação</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
     }).join("");
-    return `<div class="operations-list-head"><div><h3>Etapas planejadas</h3><p>Etapas das unidades deste pedido, agrupadas por data.</p></div><div class="actions"><button class="btn" type="button" data-adjust-deadline>Ajustar prazo</button><button class="btn" type="button" data-order-planning>Ver no calendário</button></div></div>
+    return `<div class="operations-list-head"><div><h3>Etapas planejadas</h3><p>Etapas das unidades deste pedido, agrupadas por data.</p></div><div class="actions">${!["concluido", "entregue", "cancelado"].includes(order.status) && days.size ? '<button class="btn" type="button" data-adjust-deadline>Ajustar prazo</button>' : ""}<button class="btn" type="button" data-order-planning>Ver no calendário</button></div></div>
       ${delayAdjustmentHistory(adjustments.filter(item=>item.order_id===order.id))}
       ${dayHtml || `<p class="order-empty">Nenhuma etapa planejada. Confirme o pedido no Planejamento para gerar as etapas.</p>`}`;
   }

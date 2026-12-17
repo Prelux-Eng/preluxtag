@@ -405,10 +405,10 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     return Boolean(next) && !next.waitingForSharedPreparation && !["cancelled", "scrapped", "pronta"].includes(unit.status) && next.status !== "cancelled";
   }
 
-  function reversalAction(unit, order) {
+  function reversalAction(unit, order, list = false) {
     const correction = productionReversal(unit, state.data.productionUnits || [], order);
     if (!correction) return "";
-    return `<button class="btn production-card-action" type="button" data-ops-action="reopen-production-step" data-id="${escapeHtml(correction.step.id)}"${correction.blockedReason ? ` disabled title="${escapeHtml(correction.blockedReason)}"` : ""}>Desfazer ${escapeHtml(stepLabel(correction.step.step_kind).toLocaleLowerCase("pt-BR"))}</button>${correction.blockedReason ? `<small class="muted">${escapeHtml(correction.blockedReason)}</small>` : ""}`;
+    return `<button class="${list ? "icon-btn" : "btn production-card-action"}" type="button" data-ops-action="reopen-production-step" data-id="${escapeHtml(correction.step.id)}"${correction.blockedReason ? ` disabled title="${escapeHtml(correction.blockedReason)}"` : ""}>Desfazer ${escapeHtml(stepLabel(correction.step.step_kind).toLocaleLowerCase("pt-BR"))}</button>${correction.blockedReason ? `<small class="muted">${escapeHtml(correction.blockedReason)}</small>` : ""}`;
   }
 
   // Situação do prazo da próxima etapa: sempre texto + cor, nunca só a cor.
@@ -549,7 +549,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       const cards = columns.get(key).sort(byPlannedStart);
       const late = cards.filter(({ next }) => stepTiming(next).tone === "bad").length;
       return `<section class="production-column" aria-labelledby="productionColumn-${key}">
-        <h4 id="productionColumn-${key}" tabindex="-1">${label}<span class="production-count">${cards.length}</span>${late ? `<span class="ops-badge bad">${late} atrasada${late > 1 ? "s" : ""}</span>` : ""}</h4>
+        <h4 id="productionColumn-${key}" tabindex="-1"><span class="production-column-title">${label}</span><span class="production-count">${cards.length}</span>${late ? `<span class="ops-badge bad">${late} atrasada${late > 1 ? "s" : ""}</span>` : ""}</h4>
         <div class="production-column-body">${cards.length
           ? cards.map(({ unit, next }) => productionCard(unit, orders.get(unit.order_id), next)).join("")
           : `<p class="production-empty">Nenhuma peça nesta etapa.</p>`}</div>
@@ -579,7 +579,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       return `<tr><td>${order ? orderLink(order, "producao") : "Pedido"}<span class="muted">${badge(order?.status)}</span></td>
           <td><strong>${escapeHtml(unit.piece_name || "Peça")}</strong><span class="muted">${escapeHtml(unit.piece_dimensions || "")} · unidade ${Number(unit.unit_sequence)}</span></td>
           <td>${sharedPreparationBadge(unit, next, state.data.productionUnits || [])}${steps || "Etapas não cadastradas"}</td><td>${badge(unit.status)}</td>
-          <td><div class="row-actions">${canFinishUnit(unit, next) ? actionButton("complete-production-step", next.id, `Concluir ${escapeHtml(stepLabel(next.step_kind).toLocaleLowerCase("pt-BR"))}`) : unit.status === "pronta" ? "Peça pronta" : "Aguardando etapa"}${reversalAction(unit, order)}${["planned", "in_progress"].includes(unit.status) ? actionButton("withdraw-unit", unit.id, "Apagar") : ""}</div></td></tr>`;
+          <td><div class="row-actions">${canFinishUnit(unit, next) ? actionButton("complete-production-step", next.id, `Concluir ${escapeHtml(stepLabel(next.step_kind).toLocaleLowerCase("pt-BR"))}`) : unit.status === "pronta" ? "Peça pronta" : "Aguardando etapa"}${reversalAction(unit, order, true)}${["planned", "in_progress"].includes(unit.status) ? actionButton("withdraw-unit", unit.id, "Apagar") : ""}</div></td></tr>`;
     }).join("") : `<tr><td colspan="5" class="empty">Nenhuma unidade programada. Confirme um pedido no Planejamento para iniciar a produção.</td></tr>`;
     return `<div class="table-wrap"><table class="operations-table"><thead><tr>${["Pedido", "Peça produzida", "Etapas", "Status da peça", "Ação"].map((header) => `<th>${header}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>`;
   }
@@ -2055,7 +2055,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     if (!silent) showStatus("Atualizando cadastros…");
     try {
       const response = await operationsRepository.getOperationsData();
-      state.data = response;
+      state.data = {...response, orders: (response.orders || []).map(order => ({...order, forecast_end_date: order.forecast_end_date || order.planned_end_date}))};
       state.supportsStage4 = Number(response?.schemaVersion || 0) >= 4 &&
         Array.isArray(response?.moldCatalog) && Array.isArray(response?.positions);
       state.supportsFabio2 = response?.fabio2Available === true && Number(response?.schemaVersion || 0) >= 5;
