@@ -1,6 +1,6 @@
 # Onda 4 — polimento e paginação
 
-Implementada localmente em `codex/onda4-polimento-paginacao`, sem migration, commit ou publicação.
+Implementada em `codex/onda4-polimento-paginacao`, commit inicial `9decd85`, sem migration ou publicação.
 
 - Pedidos hidratam a previsão inicial com `forecast_end_date || planned_end_date`; o selo usa a mesma prioridade.
 - Ajuste de prazo oculto para pedidos encerrados ou sem etapas ativas. Desfazer usa o mesmo botão compacto de Concluir na Lista. Contador do Quadro preserva largura ao lado do título.
@@ -16,8 +16,8 @@ Implementada localmente em `codex/onda4-polimento-paginacao`, sem migration, com
 
 Revisões CLI independentes: Codex somente leitura e Claude em plan mode. Achado Codex confirmado e corrigido: paginação interrompia silenciosamente aos 100 mil registros; agora prossegue até página incompleta, com teste de regressão e de propagação de erros.
 
-Claude apontou dois efeitos conferidos contra o escopo: reconstrução de calendário legado pode falhar e propaga erro à tela; remoção das alocações do bootstrap permite exibir Editar em pedidos legados alocados, mas os RPCs existentes recusam a alteração antes de substituir itens (`database/004`, `database/009`). Mantidas as regras explicitamente solicitadas de fallback e ausência dessas consultas no bootstrap.
+Revisão cruzada: preservado o fallback de reconstrução de calendário legado. O sinal hasResourceAllocation volta a usar leitura paginada mínima de id/order_item_id, mantendo allocations vazio no payload. Etiquetas são consultadas somente para pedidos concluídos/entregues; obras e backlog usam previsão com fallback para planned_end_date.
 
-Verificação visual no Chrome **não concluída**: o host de acesso ao navegador estava indisponível; a alternativa de captura da janela nativa também falhou. Layout em 390 px, Gantt e foco em navegador real permanecem pendentes de confirmação visual. Supabase ativo não foi alterado.
+Validação visual concluída no Chrome, front v80, em 1440 px e 390 px, conforme QA informado. Supabase ativo não foi alterado.
 
-Ajustes posteriores ao QA Chrome: cabe?alhos do Quadro em grid com selos em linha pr?pria; contador alinhado; bot?es compactos desabilitados sinalizados; m?scara WebKit removida no menu mobile; inicial do m?s capitalizada nos t?tulos mensal e Gantt.
+Ajustes posteriores ao QA Chrome: cabeçalhos do Quadro em grid com selos em linha própria; contador alinhado; botões compactos desabilitados sinalizados; máscara WebKit removida no menu mobile; inicial do mês capitalizada nos títulos mensal e Gantt.

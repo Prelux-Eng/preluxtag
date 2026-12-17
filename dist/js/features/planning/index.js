@@ -607,7 +607,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
         order.status ? `Status: ${orderStatusLabel(order.status)}` : "",
         order.start_date ? `Início: ${formatDateBR(order.start_date)}` : "",
         order.requested_due_date ? `Prazo solicitado: ${formatDateBR(order.requested_due_date)}` : "",
-        order.forecast_end_date ? `Previsão: ${formatDateBR(order.forecast_end_date)}` : "",
+        (order.forecast_end_date || order.planned_end_date) ? `Previsão: ${formatDateBR(order.forecast_end_date || order.planned_end_date)}` : "",
         visibleScheduled ? `${visibleScheduled}${total ? ` de ${total}` : ""} un. programadas no período visível` : "",
       ].filter(Boolean).join(" · ");
       const explanation = visibleScheduled ? `Programação: ${visibleScheduled} unidade(s) aparecem no intervalo selecionado.` : "";

@@ -186,7 +186,8 @@ async function readOperationsData(db: any, organizationId: string) {
     readPagedResult(() => db.from("mold_piece_types").select("mold_id, piece_type_id")
       .eq("organization_id", organizationId).order("mold_id").order("piece_type_id")),
     Promise.resolve({ data: [] as any[], error: null }),
-    Promise.resolve({ data: [] as any[], error: null }),
+    readPagedResult(() => db.from("resource_allocations").select("id, order_item_id")
+      .eq("organization_id", organizationId).order("id")),
     readPagedResult(() => db.from("mold_catalog").select("code, mold_type, measure_label, sort_order, channel_geometry").order("sort_order").order("code")),
     readPagedResult(() => db.from("piece_type_molds").select("piece_type_id, role, catalog_code")
       .eq("organization_id", organizationId).order("piece_type_id").order("role")),
@@ -203,6 +204,7 @@ async function readOperationsData(db: any, organizationId: string) {
     ? buildMoldCombinations(catalogResult.data || [])
     : combinationsResult.data || [];
 
+  const completedOrderIds = new Set<string>((ordersResult.data || []).filter((order: any) => ["concluido", "entregue"].includes(order.status)).map((order: any) => order.id));
   const orderIds = (ordersResult.data || []).map((order: any) => order.id);
   const itemsResult = await readPagedRows(() => readByIdChunks(orderIds, (ids: string[]) => db.from("order_items")
     .select("id, order_id, piece_type_id, quantity, production_minutes_snapshot, sequence, observations")
@@ -224,8 +226,8 @@ async function readOperationsData(db: any, organizationId: string) {
       .eq("organization_id", organizationId).order("constant_key")),
     readPagedResult(() => db.from("production_orders").select("id, order_id, order_item_id, unit_sequence, status, preparation_group_key")
       .eq("organization_id", organizationId).order("id")),
-    readPagedResult(() => db.from("production_labels").select("production_order_id, order_id, label_code, order_number, piece_code, piece_name, client_name, observations, version_number, generated_at")
-      .eq("organization_id", organizationId).order("generated_at", { ascending: false }).order("production_order_id")),
+    readPagedRows(() => readByIdChunks([...completedOrderIds], (ids: string[]) => db.from("production_labels").select("production_order_id, order_id, label_code, order_number, piece_code, piece_name, client_name, observations, version_number, generated_at")
+      .eq("organization_id", organizationId).in("order_id", ids).order("generated_at", { ascending: false }).order("production_order_id"))),
   ]);
   const fabio2Results = [projectsResult, sectionsResult, sectionItemsResult, stepsResult, constantsResult, productionOrdersResult];
   const fabio2Available = fabio2Results.every((result) => !result.error);
@@ -349,7 +351,7 @@ async function readOperationsData(db: any, organizationId: string) {
       installed_mold_catalog_codes: installedFormsByPosition.get(position.id) || [],
     })),
     preparations: preparationsResult.data || [],
-    allocations: allocationsResult.data || [],
+    allocations: [],
     engineeringProjects: projects,
     productionOrderSteps: fabio2Available ? stepsResult.data || [] : [],
     productionUnits: fabio2Available ? (productionOrdersResult.data || []).map((unit: any) => {
@@ -361,8 +363,7 @@ async function readOperationsData(db: any, organizationId: string) {
     }) : [],
     // O histórico permanece no banco; pedidos reabertos não oferecem etiquetas.
     productionLabels: (labelsResult.data || []).filter((label: any) =>
-      (ordersResult.data || []).some((order: any) => order.id === label.order_id &&
-        ["concluido", "entregue"].includes(order.status)) &&
+      completedOrderIds.has(label.order_id) &&
       productionUnitById.get(label.production_order_id)?.status === "pronta"
     ).map((label: any) => {
       const unit: any = productionUnitById.get(label.production_order_id);
