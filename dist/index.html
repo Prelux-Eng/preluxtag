@@ -22,7 +22,7 @@
     })();
   </script>
   <script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/addons/":"./vendor/three/addons/"}}</script>
-  <link rel="stylesheet" href="css/prelux.css?v=11" />
+  <link rel="stylesheet" href="css/prelux.css?v=13" />
   <link rel="stylesheet" href="css/planning-print.css?v=2" />
   <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png?v=4" />
   <link rel="icon" type="image/png" sizes="64x64" href="icons/favicon-64.png?v=4" />
@@ -83,7 +83,7 @@
           <div class="scenario-result" id="planningScenarioResult" aria-live="polite"><p class="scenario-empty">A previsão ainda não foi calculada. Clique em “Simular produção” quando quiser consultar a fila.</p></div>
         </section>
         <section class="card planning-backlog" aria-labelledby="planningBacklogTitle">
-          <div class="planning-backlog-head"><div><h3 id="planningBacklogTitle">Pedidos aguardando programação</h3><p>Pedidos e obras aparecem pelo período cadastrado. A previsão usa os dados recebidos em Pedidos.</p></div><span class="planning-backlog-count" id="planningBacklogCount">0</span></div>
+          <div class="planning-backlog-head"><div><h3 id="planningBacklogTitle">Pedidos aguardando programação</h3><p>Pedidos e obras aparecem pelo período cadastrado. A previsão é calculada com a fila aprovada; orçamentos entram somente se selecionados.</p></div><span class="planning-backlog-count" id="planningBacklogCount">0</span></div>
           <div class="planning-backlog-list" id="planningBacklogList" aria-live="polite"><p class="planning-backlog-empty">Carregando pedidos do cadastro…</p></div>
           <div class="planning-backlog-works" id="planningBacklogWorks" hidden></div>
         </section>

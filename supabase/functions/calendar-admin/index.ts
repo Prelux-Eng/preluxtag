@@ -6,7 +6,7 @@ import { dateInTimeZone } from "../_shared/production-phases.js";
  * renderização no navegador.
  */
 import { buildCalendarDays } from "../_shared/calendar.js";
-import { planningOrdersWithItems, readByIdChunks, readCalendarProductionUnits, unitCureDates } from "../_shared/calendar-production.js";
+import { planningOrdersWithItems, readAllPages, readByIdChunks, readCalendarProductionUnits, unitCureDates } from "../_shared/calendar-production.js";
 import { getServerConfig } from "../_shared/env.js";
 import { ensurePost, handleError, json, readJson } from "../_shared/http.js";
 import { addDays, normalizeDate } from "../_shared/date-utils.js";
@@ -139,19 +139,19 @@ async function readPlanningData(db: ReturnType<typeof createAdminClient>, organi
   if (organizationError) throw organizationError;
   const timeZone = organization?.timezone || "America/Sao_Paulo";
   const [{ data: orders, error: ordersError }, { data: schedules, error: schedulesError }, { data: units, error: unitsError }] = await Promise.all([
-    db.from("orders")
+    readAllPages(() => db.from("orders")
       .select("id, order_number, work_id, client_id, start_date, planned_start_date, requested_due_date, planned_end_date, forecast_end_date, status")
       .eq("organization_id", organizationId)
       .eq("is_active", true)
       .order("start_date")
-      .limit(1000),
-    db.from("production_schedules")
+      .order("id")).then(data => ({data, error: null})),
+    readAllPages(() => db.from("production_schedules")
       .select("id, order_id, order_item_id, piece_type_id, work_date, planned_quantity, planned_minutes, actual_quantity, status")
       .eq("organization_id", organizationId)
       .neq("status", "cancelled")
       .gte("work_date", startDate)
       .lte("work_date", endDate)
-      .order("work_date"),
+      .order("work_date").order("id")).then(data => ({data, error: null})),
     readCalendarProductionUnits(db, organizationId, startDate, endDate, timeZone),
   ]);
   if (ordersError) throw ordersError;
@@ -169,9 +169,9 @@ async function readPlanningData(db: ReturnType<typeof createAdminClient>, organi
   // Listas longas de ids vão em lotes para não estourar a URL do PostgREST.
   const [clientsResult, worksResult, orderItems, legacyStarted, unitStarted] = await Promise.all([
     clientIds.length
-      ? db.from("clients").select("id, name").eq("organization_id", organizationId).in("id", clientIds)
+      ? readByIdChunks(clientIds, (ids: string[]) => db.from("clients").select("id, name").eq("organization_id", organizationId).in("id", ids).order("id")).then(data => ({data, error: null}))
       : Promise.resolve({ data: [], error: null }),
-    db.from("works").select("id, work_number, name, client_id, start_date, requested_due_date, status, is_active").eq("organization_id", organizationId).eq("is_active", true).order("name").limit(1000),
+    readAllPages(() => db.from("works").select("id, work_number, name, client_id, start_date, requested_due_date, status, is_active").eq("organization_id", organizationId).eq("is_active", true).order("name").order("id")).then(data => ({data, error: null})),
     readByIdChunks(orderIds, (ids: string[]) => db.from("order_items").select(itemFields)
       .eq("organization_id", organizationId).in("order_id", ids).order("id")),
     readByIdChunks(orderIds, (ids: string[]) => db.from("production_schedules").select("id, order_id")
@@ -195,7 +195,7 @@ async function readPlanningData(db: ReturnType<typeof createAdminClient>, organi
   const pieceTypeIds = [...new Set(allItems.map((item) => item.piece_type_id).filter(Boolean))];
   const [pieceTypesResult] = await Promise.all([
     pieceTypeIds.length
-      ? db.from("piece_types").select("id, code, name, piece_kind, dimension_x_cm, dimension_y_cm, dimension_z_cm, dimensions, custom_fields").eq("organization_id", organizationId).in("id", pieceTypeIds)
+      ? readByIdChunks(pieceTypeIds, (ids: string[]) => db.from("piece_types").select("id, code, name, piece_kind, dimension_x_cm, dimension_y_cm, dimension_z_cm, dimensions, custom_fields").eq("organization_id", organizationId).in("id", ids).order("id")).then(data => ({data, error: null}))
       : Promise.resolve({ data: [], error: null }),
   ]);
   if (pieceTypesResult.error) throw pieceTypesResult.error;

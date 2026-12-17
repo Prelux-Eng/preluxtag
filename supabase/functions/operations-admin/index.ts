@@ -1,6 +1,6 @@
 import { saveOrderDelayAdjustment } from "../_shared/delay-adjustment-service.js";
 import { workForecasts } from "../_shared/order-deadlines.js";
-import { readAllPages } from "../_shared/calendar-production.js";
+import { readAllPages, readByIdChunks } from "../_shared/calendar-production.js";
 /*
  * Endpoint das telas de Cadastros.
  * Valida formulários, calcula métricas das peças e delega persistência ao
@@ -161,72 +161,71 @@ function buildMoldCombinations(catalog: any[]) {
   ];
 }
 
+async function readPagedRows(read: () => Promise<any[]>) {
+  try { return { data: await read(), error: null }; }
+  catch (error) { return { data: [], error }; }
+}
+function readPagedResult(buildQuery: () => any) {
+  return readPagedRows(() => readAllPages(buildQuery));
+}
+
 async function readOperationsData(db: any, organizationId: string) {
   const { data: organization, error: organizationError } = await db.from("organizations").select("timezone").eq("id", organizationId).maybeSingle();
   if (organizationError) throwDbError(organizationError, "Não foi possível consultar o fuso da unidade.");
   const timeZone = organization?.timezone || "America/Sao_Paulo";
   const [clientsResult, worksResult, ordersResult, piecesResult, moldsResult, compatResult, preparationsResult, allocationsResult, catalogResult, pieceMoldsResult, positionsResult] = await Promise.all([
-    db.from("clients").select("id, name, document, contact_name, phone, email, address, is_active")
-      .eq("organization_id", organizationId).eq("is_active", true).order("name").limit(1000),
-    db.from("works").select("id, work_number, name, client_id, address, responsible_name, start_date, requested_due_date, status, observations, is_active, created_at, updated_at")
-      .eq("organization_id", organizationId).eq("is_active", true).order("name").limit(1000),
-    db.from("orders").select("id, order_number, work_id, client_id, start_date, requested_due_date, forecast_end_date, planned_end_date, status, observations, is_active, created_at, updated_at")
-      .eq("organization_id", organizationId).eq("is_active", true).order("start_date", { ascending: false }).limit(1000),
-    db.from("piece_types").select("id, category_id, code, name, piece_kind, dimension_x_cm, dimension_y_cm, dimension_z_cm, dimensions, volume_cm3, weight_kg, volume_m3, production_minutes_per_unit, initial_stock_quantity, stock_minimum_quantity, observations, custom_fields, is_active")
-      .eq("organization_id", organizationId).order("code").limit(1000),
-    db.from("molds").select("id, code, name, mold_type, dimensions, catalog_code, cycle_minutes_per_unit, preparation_days, status, observations, created_at, updated_at")
-      .eq("organization_id", organizationId).order("code").limit(1000),
-    db.from("mold_piece_types").select("mold_id, piece_type_id")
-      .eq("organization_id", organizationId).limit(5000),
-    db.from("mold_preparations").select("id, mold_id, start_date, end_date, status, checklist, approved_by, approved_at, observations, created_at, updated_at")
-      .eq("organization_id", organizationId).order("start_date", { ascending: false }).limit(1000),
-    db.from("resource_allocations").select("id, resource_kind, mold_id, resource_name, order_item_id, start_date, end_date, status, conflict_reason, conflict_responsible, observations, created_at, updated_at")
-      .eq("organization_id", organizationId).order("start_date", { ascending: false }).limit(2000),
-    db.from("mold_catalog").select("code, mold_type, measure_label, sort_order, channel_geometry").order("sort_order"),
-    db.from("piece_type_molds").select("piece_type_id, role, catalog_code")
-      .eq("organization_id", organizationId).limit(5000),
-    db.from("mold_positions").select("id, code, status, notes, configuration_kind, braco_catalog_code, leito_catalog_code, lateral_catalog_code")
-      .eq("organization_id", organizationId).order("code").limit(4),
+    readPagedResult(() => db.from("clients").select("id, name, document, contact_name, phone, email, address, is_active")
+      .eq("organization_id", organizationId).eq("is_active", true).order("name").order("id")),
+    readPagedResult(() => db.from("works").select("id, work_number, name, client_id, address, responsible_name, start_date, requested_due_date, status, observations, is_active, created_at, updated_at")
+      .eq("organization_id", organizationId).eq("is_active", true).order("name").order("id")),
+    readPagedResult(() => db.from("orders").select("id, order_number, work_id, client_id, start_date, requested_due_date, forecast_end_date, planned_end_date, status, observations, is_active, created_at, updated_at")
+      .eq("organization_id", organizationId).eq("is_active", true).order("start_date", { ascending: false }).order("id")),
+    readPagedResult(() => db.from("piece_types").select("id, category_id, code, name, piece_kind, dimension_x_cm, dimension_y_cm, dimension_z_cm, dimensions, volume_cm3, weight_kg, volume_m3, production_minutes_per_unit, initial_stock_quantity, stock_minimum_quantity, observations, custom_fields, is_active")
+      .eq("organization_id", organizationId).order("code").order("id")),
+    Promise.resolve({ data: [] as any[], error: null }),
+    readPagedResult(() => db.from("mold_piece_types").select("mold_id, piece_type_id")
+      .eq("organization_id", organizationId).order("mold_id").order("piece_type_id")),
+    Promise.resolve({ data: [] as any[], error: null }),
+    Promise.resolve({ data: [] as any[], error: null }),
+    readPagedResult(() => db.from("mold_catalog").select("code, mold_type, measure_label, sort_order, channel_geometry").order("sort_order").order("code")),
+    readPagedResult(() => db.from("piece_type_molds").select("piece_type_id, role, catalog_code")
+      .eq("organization_id", organizationId).order("piece_type_id").order("role")),
+    Promise.resolve({ data: [] as any[], error: null }),
   ]);
   const results = [clientsResult, worksResult, ordersResult, piecesResult, moldsResult, compatResult, preparationsResult, allocationsResult, catalogResult, pieceMoldsResult, positionsResult];
   const labels = ["clientes", "obras", "pedidos", "tipos de peça", "moldes", "compatibilidades", "preparações", "alocações", "catálogo fixo de moldes", "moldes das peças", "posições de molde"];
   results.forEach((result, index) => { if (result.error) throwDbError(result.error, `Não foi possível carregar ${labels[index]}.`); });
-  const installedFormsResult = await db.rpc("factory_installed_form_by_position", { p_org_id: organizationId });
-  if (installedFormsResult.error) throwDbError(installedFormsResult.error, "Não foi possível carregar as formas montadas.");
-  const installedFormsByPosition = new Map((installedFormsResult.data || []).map((form: any) => [
-    form.mold_position_id, form.mold_catalog_codes || [],
-  ]));
-  const combinationsResult = await db.from("piece_mold_combinations")
+  const installedFormsByPosition = new Map();
+  const combinationsResult = await readPagedResult(() => db.from("piece_mold_combinations")
     .select("piece_kind, configuration_kind, option_key, braco_catalog_code, leito_catalog_code, lateral_catalog_code, label, sort_order")
-    .order("piece_kind").order("sort_order");
+    .order("piece_kind").order("sort_order").order("option_key"));
   const moldCombinations = combinationsResult.error
     ? buildMoldCombinations(catalogResult.data || [])
     : combinationsResult.data || [];
 
   const orderIds = (ordersResult.data || []).map((order: any) => order.id);
-  const itemsResult = orderIds.length
-    ? await db.from("order_items").select("id, order_id, piece_type_id, quantity, production_minutes_snapshot, sequence, observations")
-      .eq("organization_id", organizationId).in("order_id", orderIds).order("sequence")
-    : { data: [], error: null };
+  const itemsResult = await readPagedRows(() => readByIdChunks(orderIds, (ids: string[]) => db.from("order_items")
+    .select("id, order_id, piece_type_id, quantity, production_minutes_snapshot, sequence, observations")
+    .eq("organization_id", organizationId).in("order_id", ids).order("sequence").order("id")));
   if (itemsResult.error) throwDbError(itemsResult.error, "Não foi possível carregar os itens dos pedidos.");
 
   // Consultas opcionais da Etapa 5. Um banco sem a migration 009 continua
   // servindo as telas legadas, mas a resposta informa que o novo fluxo não está ativo.
   const [projectsResult, sectionsResult, sectionItemsResult, stepsResult, constantsResult, productionOrdersResult, labelsResult] = await Promise.all([
-    db.from("engineering_projects").select("id, order_id, created_at, updated_at")
-      .eq("organization_id", organizationId).limit(1000),
-    db.from("project_sections").select("id, project_id, section_name, sort_order, created_at, updated_at")
-      .eq("organization_id", organizationId).order("sort_order").limit(5000),
-    db.from("project_section_items").select("id, section_id, order_item_id, quantity")
-      .eq("organization_id", organizationId).limit(10000),
-    db.from("production_order_steps").select("id, production_order_id, step_kind, sequence, duration_minutes, planned_start_at, planned_end_at, actual_start_at, actual_end_at, status, notes")
-      .eq("organization_id", organizationId).order("planned_start_at").limit(10000),
-    db.from("calculation_constants").select("constant_key, numeric_value, unit")
-      .eq("organization_id", organizationId).order("constant_key"),
-    db.from("production_orders").select("id, order_id, order_item_id, unit_sequence, status, preparation_group_key")
-      .eq("organization_id", organizationId).limit(20000),
-    db.from("production_labels").select("production_order_id, order_id, label_code, order_number, piece_code, piece_name, client_name, observations, version_number, generated_at")
-      .eq("organization_id", organizationId).order("generated_at", { ascending: false }).limit(20000),
+    readPagedResult(() => db.from("engineering_projects").select("id, order_id, created_at, updated_at")
+      .eq("organization_id", organizationId).order("id")),
+    readPagedResult(() => db.from("project_sections").select("id, project_id, section_name, sort_order, created_at, updated_at")
+      .eq("organization_id", organizationId).order("sort_order").order("id")),
+    readPagedResult(() => db.from("project_section_items").select("id, section_id, order_item_id, quantity")
+      .eq("organization_id", organizationId).order("id")),
+    readPagedResult(() => db.from("production_order_steps").select("id, production_order_id, step_kind, sequence, duration_minutes, planned_start_at, planned_end_at, actual_start_at, actual_end_at, status, notes")
+      .eq("organization_id", organizationId).order("planned_start_at").order("id")),
+    readPagedResult(() => db.from("calculation_constants").select("constant_key, numeric_value, unit")
+      .eq("organization_id", organizationId).order("constant_key")),
+    readPagedResult(() => db.from("production_orders").select("id, order_id, order_item_id, unit_sequence, status, preparation_group_key")
+      .eq("organization_id", organizationId).order("id")),
+    readPagedResult(() => db.from("production_labels").select("production_order_id, order_id, label_code, order_number, piece_code, piece_name, client_name, observations, version_number, generated_at")
+      .eq("organization_id", organizationId).order("generated_at", { ascending: false }).order("production_order_id")),
   ]);
   const fabio2Results = [projectsResult, sectionsResult, sectionItemsResult, stepsResult, constantsResult, productionOrdersResult];
   const fabio2Available = fabio2Results.every((result) => !result.error);

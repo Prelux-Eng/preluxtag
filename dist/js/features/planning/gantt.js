@@ -51,5 +51,5 @@ export function renderGanttView({ start, end, displayUnits, activeCalendarOrders
     const hasPhaseEvents = unitsInRange.length > 0;
     const empty = hasRows || hasPhaseEvents ? "" : '<div class="gantt-empty">Nenhuma concretagem, etapa, pedido ou obra neste mês.</div>';
     return { html: `<div class="gantt-wrap"><div class="gantt-group"><div class="gantt-resource">Etapas de produção<span>${count} dias · capacidade diária em minutos</span></div><div class="gantt-timeline gantt-head" style="${template}"><div class="gantt-label">Etapa / recurso</div>${headings}</div><div class="gantt-timeline" style="${template}">${rows}${empty}</div></div></div>`,
-    title: `Gantt · ${new Date(`${start}T00:00:00.000Z`).toLocaleDateString("pt-BR", { month: "long", year: "numeric", timeZone: "UTC" })}` };
+    title: `Gantt · ${new Date(`${start}T00:00:00.000Z`).toLocaleDateString("pt-BR", { month: "long", year: "numeric", timeZone: "UTC" }).replace(/^./u, letter => letter.toLocaleUpperCase("pt-BR"))}` };
   }
