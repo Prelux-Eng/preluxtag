@@ -2,6 +2,25 @@
     "version":  "2.0.0",
     "tasks":  [
                   {
+                      "label":  "PRELUX: ambiente de teste local",
+                      "detail":  "Abre o PRELUX em http://127.0.0.1:4180 com banco local; nada vai para a produção.",
+                      "type":  "process",
+                      "command":  "node",
+                      "args":  [
+                                   "scripts/local-env/server.mjs"
+                               ],
+                      "options":  {
+                                      "cwd":  "${workspaceFolder}"
+                                  },
+                      "presentation":  {
+                                           "reveal":  "always",
+                                           "panel":  "dedicated"
+                                       },
+                      "problemMatcher":  [
+
+                                         ]
+                  },
+                  {
                       "label":  "Equipe PRELUX: login Claude Code (WSL)",
                       "type":  "shell",
                       "command":  "/home/prelux/.local/bin/claude",

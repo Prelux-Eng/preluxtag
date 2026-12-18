@@ -6,7 +6,10 @@
   "scripts": {
     "start": "node scripts/serve.mjs",
     "test": "node --test",
-    "test:db": "node scripts/test-production-db.mjs"
+    "test:db": "node scripts/test-production-db.mjs",
+    "local": "node scripts/local-env/server.mjs",
+    "local:reset": "node scripts/local-env/server.mjs --reset",
+    "local:check": "node scripts/local-env/check.mjs"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.6.3"
