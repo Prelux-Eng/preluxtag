@@ -13,7 +13,7 @@ import { simulateAndPersistFactoryDeadlines } from "../_shared/factory-plan-serv
 import { calculatePieceMetrics } from "../_shared/piece-metrics.js";
 import { calculatePlateMetrics } from "../_shared/plate-metrics.js";
 import { getCurrentEngineeringParameters } from "../_shared/engineering-service.js";
-import { formatPieceDetails, formatPieceName } from "../_shared/piece-naming.js";
+import { formatPieceDetails, formatPieceName, formatPieceSection } from "../_shared/piece-naming.js";
 import { calculateChannelMetrics, normalizeChannelGeometry } from "../_shared/channel-metrics.js";
 import { addOrderPieceItem, createOrderHeader, createOrderPieceRegistration } from "../_shared/registration-service.js";
 import { nextRegistrationCode } from "../_shared/registration-codes.js";
@@ -372,6 +372,8 @@ async function readOperationsData(db: any, organizationId: string) {
       return {
         ...label,
         unit_sequence: unit?.unit_sequence || null,
+        piece_kind: piece?.piece_kind || null,
+        piece_section: piece ? formatPieceSection(piece) : "",
         piece_name: piece ? formatPieceName(piece) : label.piece_name || "Peça",
         piece_dimensions: piece ? formatPieceDetails(piece) : "",
       };

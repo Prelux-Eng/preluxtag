@@ -35,6 +35,17 @@ export function formatPieceName(piece = {}) {
   return kind === "placa" ? `${kindLabel} ${x}×${y}×${z}` : `${kindLabel} ${x}×${z}`;
 }
 
+/** Seção da peça (ou largura × altura × espessura para placas). */
+export function formatPieceSection(piece = {}) {
+  const kind = String(piece.piece_kind || piece.pieceKind || "").toLowerCase();
+  const x = formatDimension(piece.dimension_x_cm ?? piece.dimensionXcm);
+  const y = formatDimension(piece.dimension_y_cm ?? piece.dimensionYcm);
+  const z = formatDimension(piece.dimension_z_cm ?? piece.dimensionZcm);
+  if (kind === "placa" && x && y && z) return `${x}×${y}×${z}`;
+  if (x && z) return `${x}×${z}`;
+  return "";
+}
+
 /** Complemento que deixa distinguíveis seções iguais com comprimentos diferentes. */
 export function formatPieceDetails(piece = {}) {
   const kind = String(piece.piece_kind || piece.pieceKind || "").toLowerCase();
