@@ -434,7 +434,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const units = (state.data.productionUnits || []).filter((unit) => {
       if (!matchesProductionFilter(unit, state.data.productionUnits || [], state.productionFilter)) return false;
       const order = orders.get(unit.order_id);
-      return `${order?.order_number || ""} ${unit.piece_name} ${unit.status}`
+      return `${order?.client_name || ""} ${order?.order_number || ""} ${unit.piece_name} ${unit.status}`
         .toLocaleLowerCase().includes(filter);
     });
     return { orders, units };
@@ -461,14 +461,28 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       : view === "line" ? LINE_VIEW_HELP
       : "Conclua cada etapa da unidade. Apagar uma unidade planejada ou em produção reduz a quantidade do pedido e preserva o histórico executado."}</p></div>
       <div class="production-head-tools">${productionFilterControls()}<div class="segmented" role="group" aria-label="Visão da produção"><button type="button" data-production-view="board" aria-pressed="${view === "board"}">Quadro</button><button type="button" data-production-view="list" aria-pressed="${view === "list"}">Lista</button><button type="button" data-production-view="line" aria-pressed="${view === "line"}">Linha</button></div>
-      <input class="search" id="operationsSearch" value="${escapeHtml(state.query)}" placeholder="Pesquisar pedido ou peça" aria-label="Pesquisar produção" /></div></div>`;
+      <input class="search" id="operationsSearch" value="${escapeHtml(state.query)}" placeholder="Pesquisar cliente, pedido ou peça" aria-label="Pesquisar produção" /></div></div>`;
+  }
+
+  function productionOrderLabel(order) {
+    const number = order?.order_number || "Pedido";
+    const client = String(order?.client_name || "").trim();
+    return client ? `${client} · ${number}` : number;
+  }
+
+  function productionOrderHeading(order) {
+    const number = order?.order_number || "Pedido";
+    const client = String(order?.client_name || "").trim();
+    return client
+      ? `<span class="production-card-order"><strong>${escapeHtml(client)}</strong><small>${escapeHtml(number)}</small></span>`
+      : `<span class="production-card-order"><strong>${escapeHtml(number)}</strong></span>`;
   }
 
   function productionCard(unit, order, next) {
     const timing = stepTiming(next);
     const finish = canFinishUnit(unit, next);
     return `<article class="production-card${timing.tone ? ` is-${timing.tone}` : ""}">
-      <header><strong>${escapeHtml(order?.order_number || "Pedido")}</strong><span>Unidade ${Number(unit.unit_sequence)}</span></header>
+      <header>${productionOrderHeading(order)}<span class="production-card-unit">Unidade ${Number(unit.unit_sequence)}</span></header>
       <p class="production-card-piece">${escapeHtml(unit.piece_name || "Peça")}</p>
       ${unit.piece_dimensions ? `<p class="production-card-detail">${escapeHtml(unit.piece_dimensions)}</p>` : ""}
       ${sharedPreparationBadge(unit, next, state.data.productionUnits || [])}
@@ -499,7 +513,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
   function renderProductionLine(orders, units) {
     if (!units.length) return renderProductionBoard(orders, units);
     const { columns, ready, unscheduled } = groupProductionUnits(units);
-    const title = (unit, text) => `${orders.get(unit.order_id)?.order_number || "Pedido"} · ${unit.piece_name || "Peça"} · unidade ${Number(unit.unit_sequence)} · ${text}`;
+    const title = (unit, text) => `${productionOrderLabel(orders.get(unit.order_id))} · ${unit.piece_name || "Peça"} · unidade ${Number(unit.unit_sequence)} · ${text}`;
     const stations = productionColumns.map(([key, label]) => {
       const entries = columns.get(key);
       const mapped = entries.map(({ unit, next }) => {
@@ -558,7 +572,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const readyHtml = `<section class="production-column production-column-ready" aria-labelledby="productionColumn-ready">
       <h4 id="productionColumn-ready" tabindex="-1">Prontas<span class="production-count">${ready.length}</span></h4>
       <div class="production-column-body">${ready.length
-        ? ready.map((unit) => `<article class="production-card is-good"><header><strong>${escapeHtml(orders.get(unit.order_id)?.order_number || "Pedido")}</strong><span>Unidade ${Number(unit.unit_sequence)}</span></header><p class="production-card-piece">${escapeHtml(unit.piece_name || "Peça")}</p><p class="production-card-timing good">Peça pronta</p>${reversalAction(unit, orders.get(unit.order_id))}</article>`).join("")
+        ? ready.map((unit) => `<article class="production-card is-good"><header>${productionOrderHeading(orders.get(unit.order_id))}<span class="production-card-unit">Unidade ${Number(unit.unit_sequence)}</span></header><p class="production-card-piece">${escapeHtml(unit.piece_name || "Peça")}</p><p class="production-card-timing good">Peça pronta</p>${reversalAction(unit, orders.get(unit.order_id))}</article>`).join("")
         : `<p class="production-empty">Nenhuma peça pronta.</p>`}</div>
     </section>`;
     const pending = unscheduled.length
@@ -576,7 +590,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       const order = orders.get(unit.order_id);
       const next = nextProductionStep(unit, state.data.productionUnits || []);
       const steps = (unit.steps || []).map((step) => `${escapeHtml(stepLabel(step.step_kind))}: ${escapeHtml(statusLabel(step.status))}`).join(" · ");
-      return `<tr><td>${order ? orderLink(order, "producao") : "Pedido"}<span class="muted">${badge(order?.status)}</span></td>
+      return `<tr><td>${order?.client_name ? `<strong>${escapeHtml(order.client_name)}</strong><span class="muted">${orderLink(order, "producao")}</span>` : (order ? orderLink(order, "producao") : "Pedido")}<span class="muted">${badge(order?.status)}</span></td>
           <td><strong>${escapeHtml(unit.piece_name || "Peça")}</strong><span class="muted">${escapeHtml(unit.piece_dimensions || "")} · unidade ${Number(unit.unit_sequence)}</span></td>
           <td>${sharedPreparationBadge(unit, next, state.data.productionUnits || [])}${steps || "Etapas não cadastradas"}</td><td>${badge(unit.status)}</td>
           <td><div class="row-actions">${canFinishUnit(unit, next) ? actionButton("complete-production-step", next.id, `Concluir ${escapeHtml(stepLabel(next.step_kind).toLocaleLowerCase("pt-BR"))}`) : unit.status === "pronta" ? "Peça pronta" : "Aguardando etapa"}${reversalAction(unit, order, true)}${["planned", "in_progress"].includes(unit.status) ? actionButton("withdraw-unit", unit.id, "Apagar") : ""}</div></td></tr>`;
