@@ -52,8 +52,22 @@ export function validateEngineeringParameters(input = {}) {
     );
   }
 
+  const preparationWorkdays = positiveInteger(input.preparationWorkdays, "A preparação");
+  // Versões anteriores à regra da forma pronta não têm o campo; 1 dia útil é
+  // o mesmo padrão gravado pela migration 026 nessas versões.
+  const readyMoldPreparationWorkdays = positiveInteger(
+    input.readyMoldPreparationWorkdays ?? 1,
+    "A preparação com forma pronta",
+  );
+  if (readyMoldPreparationWorkdays > preparationWorkdays) {
+    throw new EngineeringValidationError(
+      "A preparação com forma pronta não pode durar mais que a preparação de uma forma nova.",
+    );
+  }
+
   return {
-    preparationWorkdays: positiveInteger(input.preparationWorkdays, "A preparação"),
+    preparationWorkdays,
+    readyMoldPreparationWorkdays,
     castingWorkdays,
     curingCalendarDays: positiveInteger(input.curingCalendarDays, "A cura"),
     finishingWorkdays,

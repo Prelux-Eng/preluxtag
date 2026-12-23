@@ -169,6 +169,16 @@ function readPagedResult(buildQuery: () => any) {
   return readPagedRows(() => readAllPages(buildQuery));
 }
 
+/** Prazos vigentes da preparação, para a pergunta "Há forma pronta?" na tela. */
+async function currentPreparationRule(db: any, organizationId: string) {
+  try {
+    const { parameters } = await getCurrentEngineeringParameters(db, organizationId);
+    return { readyMoldWorkdays: parameters.readyMoldPreparationWorkdays, newMoldWorkdays: parameters.preparationWorkdays };
+  } catch {
+    return null; // Engenharia ainda não configurada: a tela mostra só Sim/Não.
+  }
+}
+
 async function readOperationsData(db: any, organizationId: string) {
   const { data: organization, error: organizationError } = await db.from("organizations").select("timezone").eq("id", organizationId).maybeSingle();
   if (organizationError) throwDbError(organizationError, "Não foi possível consultar o fuso da unidade.");
@@ -207,7 +217,7 @@ async function readOperationsData(db: any, organizationId: string) {
   const completedOrderIds = new Set<string>((ordersResult.data || []).filter((order: any) => ["concluido", "entregue"].includes(order.status)).map((order: any) => order.id));
   const orderIds = (ordersResult.data || []).map((order: any) => order.id);
   const itemsResult = await readPagedRows(() => readByIdChunks(orderIds, (ids: string[]) => db.from("order_items")
-    .select("id, order_id, piece_type_id, quantity, production_minutes_snapshot, sequence, observations")
+    .select("id, order_id, piece_type_id, quantity, production_minutes_snapshot, sequence, observations, mold_ready")
     .eq("organization_id", organizationId).in("order_id", ids).order("sequence").order("id")));
   if (itemsResult.error) throwDbError(itemsResult.error, "Não foi possível carregar os itens dos pedidos.");
 
@@ -351,6 +361,7 @@ async function readOperationsData(db: any, organizationId: string) {
       installed_mold_catalog_codes: installedFormsByPosition.get(position.id) || [],
     })),
     preparations: preparationsResult.data || [],
+    preparationRule: await currentPreparationRule(db, organizationId),
     allocations: [],
     engineeringProjects: projects,
     productionOrderSteps: fabio2Available ? stepsResult.data || [] : [],
@@ -469,7 +480,8 @@ async function handler(request: Request) {
         : await db.rpc("save_channel_piece", {
           p_org_id: organizationId,
           p_record: { id: input.id || null, channelGeometry: geometry,
-            observations: input.pieceObservations ?? input.observations ?? "", itemObservations: input.itemObservations || "" },
+            observations: input.pieceObservations ?? input.observations ?? "", itemObservations: input.itemObservations || "",
+            moldReady: input.moldReady === true },
           p_order_id: action === "add_order_piece_item" ? input.orderId : null,
           p_quantity: action === "add_order_piece_item" ? input.quantity : null,
         });
@@ -582,6 +594,9 @@ async function handler(request: Request) {
         pieceTypeId: textValue(item?.pieceTypeId, "o tipo de peça", 80, true),
         quantity: integerValue(item?.quantity, "A quantidade", 1),
         observations: textValue(item?.observations, "as observações do item", 500),
+        // Sem resposta (navegador com a versão anterior), a edição mantém o
+        // valor gravado; item novo sem resposta prepara a forma (prazo maior).
+        moldReady: typeof item?.moldReady === "boolean" ? item.moldReady : null,
       })) : [];
       if (!items.length || items.length > 100) {
         throw badRequest("Inclua de 1 a 100 itens com quantidade válida.");
@@ -613,6 +628,15 @@ async function handler(request: Request) {
       if ((!previousOrderResult.data || previousOrderResult.data.status === "orcamento")
         && ["aprovado", "em_producao", "concluido", "atrasado", "entregue"].includes(order.status)) {
         throw badRequest("A aprovação deve ser feita na área Planejamento, junto com a confirmação da reserva de posições.", 409);
+      }
+      if (items.some((item: any) => item.moldReady === null)) {
+        const previousItems = order.id
+          ? await db.from("order_items").select("id, mold_ready")
+            .eq("organization_id", organizationId).eq("order_id", order.id)
+          : { data: [], error: null };
+        if (previousItems.error) throwDbError(previousItems.error, "Não foi possível conferir as formas dos itens do pedido.");
+        const previousMoldReady = new Map((previousItems.data || []).map((row: any) => [row.id, row.mold_ready === true]));
+        for (const item of items) if (item.moldReady === null) item.moldReady = previousMoldReady.get(item.itemKey) ?? false;
       }
       let data: any;
       let error: any;
