@@ -20,6 +20,8 @@
 
 ## Context and usage
 
+- Do not add Codex, Claude, OpenAI, Anthropic, or other AI tools as commit authors, co-authors, contributors, or generated-by credits in commits and pull requests. Preserve the configured human author identity.
+
 - Parallelize independent research or review, not multiple edits to the same files.
 - Send agents only the task, affected paths, acceptance criteria, and necessary constraints. Ask for concise handoffs that fit in 150 words.
 - A provider's subscription quota is separate from the other providers. Do not claim a shared token budget. Use no more than two external CLI reviews in parallel and skip them for trivial changes.
