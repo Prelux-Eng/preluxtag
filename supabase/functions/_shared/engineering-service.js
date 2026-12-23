@@ -29,6 +29,7 @@ function toDomainParameters(row) {
   if (!row) return null;
   return validateEngineeringParameters({
     preparationWorkdays: row.preparation_workdays,
+    readyMoldPreparationWorkdays: row.ready_mold_preparation_workdays,
     castingWorkdays: row.casting_workdays,
     curingCalendarDays: row.curing_calendar_days,
     finishingWorkdays: row.finishing_workdays,

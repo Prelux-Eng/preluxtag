@@ -38,6 +38,16 @@ npm start
 
 Se o comando `npm` não estiver disponível, execute `node scripts/serve.mjs`. Depois, acesse `http://127.0.0.1:4173`. O servidor usa apenas Node.js e arquivos da pasta `dist/`; não instala dependências. A configuração do backend e a chave pública do cliente continuam dependentes do ambiente Supabase associado.
 
+### Ambiente de teste local
+
+O `npm start` usa o Supabase publicado. Tudo o que for cadastrado por ele vai para o banco real. Para testar com dados fictícios, use o ambiente de teste local:
+
+```bash
+npm run local
+```
+
+Ele abre o PRELUX em `http://127.0.0.1:4180`, com as mesmas Edge Functions e um banco próprio neste computador. Nada é enviado ao Supabase de produção. Consulte [`docs/AMBIENTE_LOCAL.md`](docs/AMBIENTE_LOCAL.md) para as opções, o painel dos dados de teste e as diferenças em relação à produção.
+
 ## Supabase
 
 Consulte [`database/README.md`](database/README.md) para a ordem das migrações e [`backend/README.md`](backend/README.md) para publicação das Edge Functions.

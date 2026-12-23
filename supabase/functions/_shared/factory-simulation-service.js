@@ -30,6 +30,7 @@ function engineeringVersionFromRow(row) {
     version: Number(row.version_number),
     parameters: validateEngineeringParameters({
       preparationWorkdays: row.preparation_workdays,
+      readyMoldPreparationWorkdays: row.ready_mold_preparation_workdays,
       castingWorkdays: row.casting_workdays,
       curingCalendarDays: row.curing_calendar_days,
       finishingWorkdays: row.finishing_workdays,
@@ -168,12 +169,12 @@ export async function simulateProductionOrders({ db, organizationId, input = {},
   const [parameterVersionsResult, currentParameterVersionResult] = await Promise.all([
     referencedParameterVersionIds.length
       ? db.from("engineering_parameter_versions")
-        .select("id, version_number, preparation_workdays, casting_workdays, curing_calendar_days, finishing_workdays, max_castings_per_workday, maximum_order_calendar_days, casting_start_time, concrete_density_kg_m3")
+        .select("id, version_number, preparation_workdays, ready_mold_preparation_workdays, casting_workdays, curing_calendar_days, finishing_workdays, max_castings_per_workday, maximum_order_calendar_days, casting_start_time, concrete_density_kg_m3")
         .eq("organization_id", organizationId)
         .in("id", referencedParameterVersionIds)
       : Promise.resolve({ data: [], error: null }),
     db.from("engineering_parameter_versions")
-      .select("id, version_number, preparation_workdays, casting_workdays, curing_calendar_days, finishing_workdays, max_castings_per_workday, maximum_order_calendar_days, casting_start_time, concrete_density_kg_m3")
+      .select("id, version_number, preparation_workdays, ready_mold_preparation_workdays, casting_workdays, curing_calendar_days, finishing_workdays, max_castings_per_workday, maximum_order_calendar_days, casting_start_time, concrete_density_kg_m3")
       .eq("organization_id", organizationId)
       .order("version_number", { ascending: false })
       .limit(1)
@@ -204,7 +205,7 @@ export async function simulateProductionOrders({ db, organizationId, input = {},
 
   const [itemsResult, exceptionsResult, adjustmentsResult, reservations] = await Promise.all([
     orderIds.length ? db.from("order_items")
-      .select("id, order_id, piece_type_id, quantity, sequence, production_minutes_snapshot")
+      .select("id, order_id, piece_type_id, quantity, sequence, production_minutes_snapshot, mold_ready")
       .eq("organization_id", organizationId).in("order_id", orderIds)
       .order("sequence", { ascending: true }).limit(10000)
       : Promise.resolve({ data: [], error: null }),
@@ -240,6 +241,7 @@ export async function simulateProductionOrders({ db, organizationId, input = {},
     list.push({
       ...item,
       pieceKind: piece.piece_kind,
+      moldReady: item.mold_ready === true,
       channelGeometry: piece.custom_fields?.channelGeometry,
       productionMinutesSnapshot: Number(item.production_minutes_snapshot) > 0
         ? Number(item.production_minutes_snapshot)
@@ -296,7 +298,7 @@ export async function simulateProductionOrders({ db, organizationId, input = {},
         curingDays,
         timeZone,
         castStartTime: unit.castingStartTime,
-        preparationWorkdays: orderPlan?.engineeringParameters.preparationWorkdays,
+        preparationWorkdays: unit.preparationWorkdays ?? orderPlan?.engineeringParameters.preparationWorkdays,
       });
       Object.assign(unit, {
         curingDays,
