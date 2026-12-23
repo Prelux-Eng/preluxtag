@@ -7,7 +7,7 @@ import { loadPlanningSnapshot } from "./data.js";
  * Acesso remoto passa pelo repositório; navegação, pelo módulo central.
  */
 import { calendarUnitsFromScenario, calendarProductionEvents, visibleCalendarUnits } from "./scenario-calendar.js";
-import { buildPlanningPrintReport, renderPlanningPrintReport } from "./print-report.js?v=3";
+import { buildPlanningPrintReport, renderPlanningPrintReport } from "./print-report.js?v=4";
 
 import { escapeHtml } from "../../core/html.js";
 import { toast as showToast } from "../../core/toast.js";
@@ -822,6 +822,29 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     }
   }
 
+  // Resumo do que a atividade mudou na produção iniciada e na fila aprovada.
+  function activityPlanningMessage(baseMessage, planning) {
+    if (!planning) return baseMessage;
+    const parts = [baseMessage];
+    const shifted = Number(planning.shiftedUnitCount || 0);
+    // Sem replanejar a fila, as peças aprovadas que não começaram também são adiadas.
+    const scope = planning.queueReplanned === false ? "" : " em produção";
+    if (shifted === 1) parts.push(`1 peça${scope} foi adiada.`);
+    else if (shifted > 1) parts.push(`${shifted} peças${scope} foram adiadas.`);
+    const delayed = (planning.shiftedOrders || [])
+      .filter((order) => order.plannedEndDate && order.previousEndDate && order.plannedEndDate > order.previousEndDate);
+    for (const order of delayed.slice(0, 3)) {
+      parts.push(`Pedido ${order.orderNumber || ""}: término passa para ${formatDateBR(order.plannedEndDate)}.`.replace("Pedido :", "Pedido:"));
+    }
+    if (planning.warning) parts.push(planning.warning);
+    return parts.join(" ");
+  }
+
+  function showActivityToast(baseMessage, planning) {
+    const message = activityPlanningMessage(baseMessage, planning);
+    showToast(message, { duration: message === baseMessage ? 3000 : 9000 });
+  }
+
   async function saveCalendarDay(event) {
     event.preventDefault();
     const date = $('dayDate').value;
@@ -831,7 +854,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     button.disabled = true;
     button.textContent = "Salvando…";
     try {
-      await planningRepository.saveCalendarDay({
+      const result = await planningRepository.saveCalendarDay({
         id: $('restoreCalendarDay').dataset.activityId || undefined,
         startDate: date,
         endDate: date,
@@ -842,7 +865,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
       });
       closeCalendarDay();
       await refreshPlanning();
-      showToast("Ajuste do dia salvo.");
+      showActivityToast("Ajuste do dia salvo.", result?.planning);
     } catch (error) {
       showStatus("calendarDayStatus", error.message || "Não foi possível salvar o ajuste.", true);
     } finally {
@@ -862,7 +885,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     button.disabled = true;
     button.textContent = "Salvando…";
     try {
-      await planningRepository.saveCalendarActivity({
+      const result = await planningRepository.saveCalendarActivity({
         id: state.editingActivityId || undefined,
         name: $('activityName').value.trim(),
         kind: $('activityKind').value,
@@ -874,7 +897,7 @@ export function initializePlanning({ planningRepository, operationsRepository, n
       });
       closeCalendarActivity();
       await refreshPlanning();
-      showToast(wasEditing ? "Atividade atualizada." : "Atividade adicionada.");
+      showActivityToast(wasEditing ? "Atividade atualizada." : "Atividade adicionada.", result?.planning);
     } catch (error) {
       showStatus("calendarActivityStatus", error.message || "Não foi possível salvar a atividade.", true);
     } finally {
@@ -887,11 +910,11 @@ export function initializePlanning({ planningRepository, operationsRepository, n
     if (!id || !confirm("Excluir esta atividade do calendário?")) return;
     try {
       const bounds = visibleBounds();
-      await planningRepository.deleteCalendarActivity(id, bounds.start, bounds.end);
+      const result = await planningRepository.deleteCalendarActivity(id, bounds.start, bounds.end);
       if (closeDay) closeCalendarDay();
       else closeCalendarActivity();
       await refreshPlanning();
-      showToast("Atividade excluída.");
+      showActivityToast("Atividade excluída.", result?.planning);
     } catch (error) {
       showToast(error.message || "Não foi possível excluir a atividade.");
     }

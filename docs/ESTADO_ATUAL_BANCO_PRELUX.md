@@ -179,7 +179,7 @@ flowchart LR
 
 ### ETIQUETAS
 
-A etapa **Etiquetas** fica dentro de Pedidos. Quando todas as unidades de um pedido ficam prontas, uma trigger grava uma etiqueta por unidade em `production_labels`. ID, cliente e observações são retratos dos dados do pedido e da peça. A tela lê esses registros do Supabase e permite prévia, PNG, ZIP e impressão. O editor de etiquetas avulsas mantém seu histórico no **localStorage** do navegador. As caixas de liberação/reparo/bloqueio do modelo impresso continuam para conferência manual.
+A etapa **Etiquetas** fica dentro de Pedidos. Quando o pedido é aprovado, uma trigger grava uma etiqueta por unidade em `production_labels` (migration 028; antes, só na conclusão). O replanejamento não troca a etiqueta. A etiqueta da peça retirada é anulada: sai da lista e não volta a valer, e o histórico fica guardado. ID, cliente e observações são retratos dos dados do pedido e da peça. A tela lê esses registros do Supabase e permite prévia, PNG, ZIP e impressão. O editor de etiquetas avulsas mantém seu histórico no **localStorage** do navegador. As caixas de liberação/reparo/bloqueio do modelo impresso continuam para conferência manual.
 
 ## Contrato entre interface, Edge Functions e banco
 

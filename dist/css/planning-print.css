@@ -202,6 +202,16 @@
     border-left-style: dashed;
   }
 
+  /* Cliente e obra ocupam no máximo duas linhas; a legenda traz o nome inteiro. */
+  .planning-print-order-name {
+    display: -webkit-box;
+    min-width: 0;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
   .planning-print-marker {
     flex: 0 0 auto;
     font-size: 6.5pt;
@@ -232,7 +242,7 @@
 
   .planning-print-period {
     display: grid;
-    grid-template-columns: max-content minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
     gap: .5mm 3mm;
     padding: 1.2mm 1.5mm;
     border-left: 2px solid var(--order-color, #2469a4);
