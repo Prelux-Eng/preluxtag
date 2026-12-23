@@ -43,6 +43,6 @@ initializeBrandBackground();
 // O service worker é registrado em um só lugar para controlar a atualização PWA.
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js?v=60").catch(() => {});
+    navigator.serviceWorker.register("./sw.js?v=61").catch(() => {});
   });
 }

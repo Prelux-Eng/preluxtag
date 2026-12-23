@@ -208,6 +208,36 @@ async function checkEnvironment(env) {
   assert.equal(data.productionLabels.filter((label) => label.order_id === sampleOrder.id).length, 6);
   pass("etapa reaberta com responsável e motivo; pedido reaberto sem etiquetas e concluído de novo.");
 
+  // 7b. Forma pronta: 1 dia útil de preparação; sem forma, 5 dias úteis.
+  const moldHeader = await operations("create_order_header", { clientName: "Cliente da forma pronta", startDate: today });
+  const moldOrderId = moldHeader.order.orderId ?? moldHeader.order.id;
+  for (const [x, moldReady] of [[30, true], [35, false]]) {
+    const added = await operations("add_order_piece_item", {
+      orderId: moldOrderId, pieceKind: "pilar", quantity: 2, dimensionXcm: x, dimensionYcm: 300, dimensionZcm: x, moldReady,
+    });
+    noPlanningFailure(`pilar ${x}`, added.planning);
+  }
+  await call("confirm-production-plan", { confirmScenario: true, orderIds: [moldOrderId], idempotencyKey: randomUUID() });
+  data = await bootstrap();
+  const moldItems = data.orders.find((order) => order.id === moldOrderId).items;
+  assert.deepEqual(moldItems.map((item) => item.mold_ready), [true, false]);
+  const workingDaysOf = (step) => {
+    const dates = [];
+    const local = (instant) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date(instant));
+    for (let date = local(step.planned_start_at); date <= local(step.planned_end_at); date = addDays(date, 1)) {
+      if (![0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay())) dates.push(date);
+    }
+    return dates.length;
+  };
+  const preparationDays = moldItems.map((item) => {
+    const units = data.productionUnits.filter((unit) => unit.order_item_id === item.id);
+    const preparation = units.flatMap((unit) => unit.steps).filter((step) => step.step_kind === "preparacao");
+    assert.equal(preparation.length, 1, "uma preparação por seção");
+    return workingDaysOf(preparation[0]);
+  });
+  assert.deepEqual(preparationDays, [1, 5]);
+  pass("forma pronta prepara em 1 dia útil e forma nova em 5 dias úteis, no mesmo pedido.");
+
   // 8. Segundo pedido sem obra: retirada de unidade, ajuste de prazo e exclusão.
   const header = await operations("create_order_header", { clientName: "Cliente avulso de teste", startDate: today });
   const secondOrderId = header.order.orderId ?? header.order.id;

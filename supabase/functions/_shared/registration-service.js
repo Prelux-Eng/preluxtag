@@ -239,7 +239,7 @@ export async function addOrderPieceItem(db, organizationId, input) {
     itemId,
     pieceId,
     sequence,
-    item: { quantity, observations: String(input.itemObservations || "").trim() },
+    item: { quantity, observations: String(input.itemObservations || "").trim(), moldReady: input.moldReady === true },
     piece: {
       code: piece.code,
       name: piece.name,

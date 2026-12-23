@@ -27,6 +27,7 @@ await db.exec(fs.readFileSync(root+'/database/022_harden_casting_and_production_
 await db.exec(fs.readFileSync(root+'/database/023_review_fixes_locks_and_revision.sql','utf8'));
 await db.exec(fs.readFileSync(root+'/database/024_reopen_production_step.sql','utf8'));
 await db.exec(fs.readFileSync(root+'/database/025_harden_step_timing.sql','utf8'));
+await db.exec(fs.readFileSync(root+'/database/026_ready_mold_preparation.sql','utf8'));
 await db.query(`insert into organizations(id,name,slug,timezone) values($1,'Teste','teste','America/Sao_Paulo');`,[org]);
 await db.query(`insert into clients(id,organization_id,name) values($1,$2,'Empresa Teste')`,[client,org]);
 await db.query(`insert into engineering_parameter_versions(organization_id,version_number,preparation_workdays,casting_workdays,curing_calendar_days,finishing_workdays,max_castings_per_workday,maximum_order_calendar_days,casting_start_time,concrete_density_kg_m3) values($1,1,5,1,2,1,4,90,'08:00',2500)`,[org]);
@@ -245,4 +246,66 @@ assert.equal((await getStep(extraSteps[0].id)).status,'planned');
 assert.equal((await getStep(extraSteps[0].id)).actual_start_at,null);
 await db.query('select complete_production_step($1,$2)',[org,extraSteps[0].id]);
 console.log('PASS: cura, acabamento, inspeção e liberação; pedido e peça reabertos, etiquetas/impressões preservadas, impressão bloqueada até reconclusão, estoque e entrega protegidos.');
+// 026: forma pronta encurta a preparação para 1 dia útil; sem forma, continua com 5.
+assert.equal((await db.query('select preparation_workdays from production_orders where order_id=$1 limit 1',[orderId])).rows[0].preparation_workdays,5);
+assert.equal((await db.query('select mold_ready from order_items where id=$1',[item])).rows[0].mold_ready,false);
+const engineeringVersion=async parameters=>(await db.query('select create_engineering_parameter_version($1,(select max(version_number) from engineering_parameter_versions where organization_id=$1),$2::jsonb) as result',[org,JSON.stringify({preparationWorkdays:5,castingWorkdays:1,curingCalendarDays:2,finishingWorkdays:1,maxCastingsPerWorkday:4,maximumOrderCalendarDays:90,castingStartTime:'08:00',concreteDensityKgM3:2500,...parameters})])).rows[0].result;
+await assert.rejects(()=>engineeringVersion({readyMoldPreparationWorkdays:6}),/não pode durar mais/);
+await assert.rejects(()=>engineeringVersion({readyMoldPreparationWorkdays:0}),/forma pronta precisa/);
+assert.equal((await engineeringVersion({})).ready_mold_preparation_workdays,1);
+const readyOrder=async({startDate,moldReady,simulateReady=moldReady})=>{
+  const created=(await db.query('select create_order_header($1,$2::jsonb) as result',[org,JSON.stringify({orderId:crypto.randomUUID(),clientName:'Empresa Teste',startDate})])).rows[0].result;
+  const id=created.orderId??created.id,itemId=crypto.randomUUID(),pieceId=crypto.randomUUID();
+  const code=String((await db.query("select nextval('prelux_piece_number_seq') as n")).rows[0].n).padStart(7,'0');
+  await db.query('select add_order_piece_item($1,$2::jsonb)',[org,JSON.stringify({orderId:id,itemId,pieceId,sequence:1,item:{quantity:2,moldReady},piece:{code,name:'Pilar 30x30',pieceKind:'pilar',dimensionXcm:30,dimensionYcm:100,dimensionZcm:30,moldCatalogs:{}},plans:[],planningCalendarDays:[]})]);
+  const sim=simulateProject({calendarDays:days,orders:[{id,status:'orcamento',startDate,engineeringParameters:{preparationWorkdays:5,readyMoldPreparationWorkdays:1,castingWorkdays:1,curingCalendarDays:2,finishingWorkdays:1,maxCastingsPerWorkday:4,maximumOrderCalendarDays:90,castingStartTime:'08:00',concreteDensityKgM3:2500},items:[{id:itemId,pieceTypeId:pieceId,pieceKind:'pilar',quantity:2,dimensionXcm:30,dimensionYcm:100,dimensionZcm:30,productionMinutesSnapshot:120,moldReady:simulateReady}]}]}).orders[0];
+  for(const unit of sim.units) Object.assign(unit,buildDailyProductionSteps({castDate:unit.castDate,finishDate:unit.finishDate,preparationDates:unit.preparationDates,preparationWorkdays:unit.preparationWorkdays,calendarDays:days,productionMinutes:120}),{plannedEndDate:unit.finishDate,cureStartDate:new Date(Date.parse(unit.castDate+'T00:00:00Z')+86400000).toISOString().slice(0,10),cureEndDate:new Date(Date.parse(unit.castDate+'T00:00:00Z')+unit.curingDays*86400000).toISOString().slice(0,10)});
+  return {id,itemId,sim,commit:async()=>{const revisionNow=await currentRevision();return db.query('select commit_factory_simulation($1,$2,$3,$4::jsonb,$5::jsonb) as result',[org,revisionNow,[id],JSON.stringify([{orderId:id,plan:{effectiveStartDate:sim.units[0].castDate,plannedEndDate:sim.plannedEndDate,forecastEndDate:sim.forecastEndDate,units:sim.units}}]),JSON.stringify(days)]);}};
+};
+const ready=await readyOrder({startDate:'2026-03-02',moldReady:true});
+assert.equal((await db.query('select mold_ready from order_items where id=$1',[ready.itemId])).rows[0].mold_ready,true);
+assert.deepEqual(ready.sim.units[0].preparationDates,['2026-03-02']);
+assert.equal(ready.sim.units[0].castDate,'2026-03-03');
+await ready.commit();
+const readyPrep=(await db.query("select s.id,s.planned_start_at,s.planned_end_at from production_order_steps s join production_orders po on po.id=s.production_order_id where po.order_id=$1 and s.step_kind='preparacao'",[ready.id])).rows;
+assert.equal(readyPrep.length,1);
+assert.equal((await db.query("select count(*)::int as n from production_orders where order_id=$1 and preparation_workdays=1",[ready.id])).rows[0].n,2);
+// Sem forma pronta no item, o prazo curto gravado na unidade é recusado.
+await db.exec('begin');
+try{
+  await db.query('update order_items set mold_ready=false where id=$1',[ready.itemId]);
+  await db.query('create temp table prep_copy on commit drop as select * from production_order_steps where id=$1',[readyPrep[0].id]);
+  await db.query('delete from production_order_steps where id=$1',[readyPrep[0].id]);
+  await assert.rejects(()=>db.query('insert into production_order_steps select * from prep_copy'),/forma pronta ou forma nova/);
+}finally{await db.exec('rollback');}
+// Com forma pronta, a mesma etapa reinserida é aceita.
+await db.exec('begin');
+await db.query('create temp table prep_copy on commit drop as select * from production_order_steps where id=$1',[readyPrep[0].id]);
+await db.query('delete from production_order_steps where id=$1',[readyPrep[0].id]);
+await db.query('insert into production_order_steps select * from prep_copy');
+await db.exec('rollback');
+// O plano não pode usar o prazo curto para um item que precisa de forma nova.
+const forged=await readyOrder({startDate:'2026-04-06',moldReady:false,simulateReady:true});
+await assert.rejects(()=>forged.commit(),/forma pronta/);
+assert.equal((await db.query('select count(*)::int as n from production_orders where order_id=$1',[forged.id])).rows[0].n,0);
+console.log('PASS: forma pronta grava 1 dia útil de preparação; sem forma continua com 5; o banco recusa prazo curto para item sem forma pronta.');
+// Revisão: grupo misto em que a unidade sem forma não informa o prazo também é recusado.
+{
+  const created=(await db.query('select create_order_header($1,$2::jsonb) as result',[org,JSON.stringify({orderId:crypto.randomUUID(),clientName:'Empresa Teste',startDate:'2026-04-13'})])).rows[0].result;
+  const id=created.orderId??created.id;
+  const parts=[];
+  for(const [sequence,moldReady,length] of [[1,true,100],[2,false,200]]){
+    const itemId=crypto.randomUUID(),pieceId=crypto.randomUUID();
+    const code=String((await db.query("select nextval('prelux_piece_number_seq') as n")).rows[0].n).padStart(7,'0');
+    await db.query('select add_order_piece_item($1,$2::jsonb)',[org,JSON.stringify({orderId:id,itemId,pieceId,sequence,item:{quantity:1,moldReady},piece:{code,name:'Pilar 25x25',pieceKind:'pilar',dimensionXcm:25,dimensionYcm:length,dimensionZcm:25,moldCatalogs:{}},plans:[],planningCalendarDays:[]})]);
+    parts.push({id:itemId,pieceTypeId:pieceId,pieceKind:'pilar',quantity:1,sequence,dimensionXcm:25,dimensionYcm:length,dimensionZcm:25,productionMinutesSnapshot:120,moldReady:true});
+  }
+  const sim=simulateProject({calendarDays:days,orders:[{id,status:'orcamento',startDate:'2026-04-13',items:parts}]}).orders[0];
+  assert.equal(sim.units[0].preparationWorkdays,1);
+  for(const unit of sim.units) Object.assign(unit,buildDailyProductionSteps({castDate:unit.castDate,finishDate:unit.finishDate,preparationDates:unit.preparationDates,preparationWorkdays:unit.preparationWorkdays,calendarDays:days,productionMinutes:120}),{plannedEndDate:unit.finishDate,cureStartDate:new Date(Date.parse(unit.castDate+'T00:00:00Z')+86400000).toISOString().slice(0,10),cureEndDate:new Date(Date.parse(unit.castDate+'T00:00:00Z')+unit.curingDays*86400000).toISOString().slice(0,10)});
+  delete sim.units[1].preparationWorkdays;
+  const revisionNow=await currentRevision();
+  await assert.rejects(()=>db.query('select commit_factory_simulation($1,$2,$3,$4::jsonb,$5::jsonb) as result',[org,revisionNow,[id],JSON.stringify([{orderId:id,plan:{effectiveStartDate:sim.units[0].castDate,plannedEndDate:sim.plannedEndDate,forecastEndDate:sim.forecastEndDate,units:sim.units}}]),JSON.stringify(days)]),/forma pronta/);
+}
+console.log('PASS: grupo misto com prazo ausente numa unidade conta como preparação completa e é recusado com prazo curto.');
 }catch(e){console.error(e.message,e.detail||'',e.where||'');process.exitCode=1;}finally{await db.close();}

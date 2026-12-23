@@ -18,6 +18,18 @@ import { escapeHtml } from "../../core/html.js";
 import { toast } from "../../core/toast.js";
 import { addDays, formatDateBR as dateBR, localToday as today } from "../../core/dates.js";
 
+// Há forma pronta? Sem resposta explícita, o item segue a preparação completa da forma.
+// Os prazos vêm da versão vigente de Engenharia; sem ela, a tela mostra só Sim/Não.
+const workdaysText = (days) => Number.isInteger(days) && days > 0 ? `${days} ${days === 1 ? "dia útil" : "dias úteis"}` : "";
+const moldReadyOptions = (rule, short = false) => {
+  const ready = workdaysText(rule?.readyMoldWorkdays);
+  const fresh = workdaysText(rule?.newMoldWorkdays);
+  return short
+    ? [["sim", ready ? `Forma pronta · ${ready}` : "Forma pronta"], ["nao", fresh ? `Sem forma · ${fresh}` : "Sem forma"]]
+    : [["sim", ready ? `Sim · preparação de ${ready}` : "Sim, há forma pronta"], ["nao", fresh ? `Não · preparar a forma em ${fresh}` : "Não, preparar a forma"]];
+};
+const moldReadyLabel = (item) => item?.mold_ready === true ? "Forma pronta" : "Forma a preparar";
+
 export function initializeOperations({ operationsRepository, listPieceMoldOptions, navigate }) {
   const $ = (id) => document.getElementById(id);
   // Estado temporário da tela; os registros definitivos permanecem no Supabase.
@@ -714,11 +726,12 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         ${selectField("registrationPieceKind", "Tipo de peça", "", [["braco", "Braço"], ["pilar", "Pilar"], ["viga", "Viga"], ["calha", "Calha"], ...(state.supportsFabio2 ? [["placa", "Placa"]] : [])], { required: true, placeholder: "Selecione o tipo" })}
         ${channelFields("registration")}
         ${inputField("registrationQuantity", "Quantidade do pedido", "1", "number", { min: 1, step: 1, required: true })}
+        ${selectField("registrationMoldReady", "Há forma pronta?", "", moldReadyOptions(state.data?.preparationRule), { required: true, placeholder: "Selecione sim ou não" })}
         ${inputField("registrationDimensionX", "Base (cm)", "", "number", { min: 0.001, step: "0.001", required: true })}
         ${inputField("registrationDimensionY", "Comprimento (cm)", "", "number", { min: 0.001, step: "0.001", required: true })}
         ${inputField("registrationDimensionZ", "Altura (cm)", "", "number", { min: 0.001, step: "0.001", required: true })}
         <div class="ops-form-hint full" id="registrationPositionHint" aria-live="polite">Informe as medidas e a quantidade para calcular o prazo de produção.</div>
-        <div class="ops-form-hint full">O prazo considera concretagem, cura e acabamento. As unidades do mesmo tipo e seção no pedido compartilham uma preparação antes da concretagem.</div>
+        <div class="ops-form-hint full">O prazo considera preparação, concretagem, cura e acabamento. A preparação é mais curta quando há forma pronta e mais longa quando a forma precisa ser preparada, conforme os prazos da Engenharia. As unidades do mesmo tipo e seção no pedido compartilham uma preparação; se as respostas forem diferentes, vale o prazo maior.</div>
         <div class="ops-computed-metrics full" aria-live="polite"><div><small>Volume</small><strong id="registrationVolumeM3">—</strong><span>m³</span></div><div><small>Peso estimado</small><strong id="registrationWeightKg">—</strong><span>kg</span></div></div>
         <div class="piece3d-slot full" id="registrationPreview3d"></div>
         ${textareaField("registrationPieceObservations", "Observações da peça")}
@@ -896,6 +909,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       <input type="hidden" data-item-key value="${escapeHtml(itemKey)}" />
       <select class="select" data-item-piece required><option value="">Selecione a peça</option>${typeOptions}</select>
       <input class="input" data-item-quantity type="number" min="1" step="1" value="${escapeHtml(item.quantity || 1)}" required aria-label="Quantidade" />
+      <select class="select ops-item-mold" data-item-mold-ready required aria-label="Há forma pronta?" title="Há forma pronta?">${item.id ? "" : `<option value="">Há forma pronta?</option>`}${moldReadyOptions(state.data?.preparationRule, true).map(([key, name]) => `<option value="${key}" ${item.id && (item.mold_ready === true ? "sim" : "nao") === key ? "selected" : ""}>${escapeHtml(name)}</option>`).join("")}</select>
       <input class="input ops-item-observations" data-item-observations value="${escapeHtml(item.observations || "")}" maxlength="500" placeholder="Observação do item" aria-label="Observação do item" />
       <button class="ops-item-remove" type="button" data-remove-order-item aria-label="Remover item">×</button>
     </div>`;
@@ -1424,7 +1438,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     const target = $("registrationSavedItemsList");
     if (!target) return;
     target.innerHTML = rows.length
-      ? rows.map((item, index) => `<article class="ops-registration-item"><div><strong>${escapeHtml(item.name)}</strong><span>${escapeHtml(item.kindLabel)} · ${item.quantity} un. · ${escapeHtml(item.dimensions)}</span></div><span>${escapeHtml(item.planningLabel)}</span></article>`).join("")
+      ? rows.map((item, index) => `<article class="ops-registration-item"><div><strong>${escapeHtml(item.name)}</strong><span>${escapeHtml(item.kindLabel)} · ${item.quantity} un. · ${escapeHtml(item.dimensions)}${item.moldLabel ? ` · ${escapeHtml(item.moldLabel)}` : ""}</span></div><span>${escapeHtml(item.planningLabel)}</span></article>`).join("")
       : "<p>Nenhum item incluído ainda.</p>";
   }
 
@@ -1448,6 +1462,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
     if (!form.dataset.orderId || !button || button.disabled) return;
     const requiredValues = ["registrationPieceKind"];
     const missing = requiredValues.some((id) => !String($(id)?.value || "").trim());
+    const moldReadyValue = $("registrationMoldReady")?.value || "";
     const requiredNumbers = ["registrationQuantity", "registrationDimensionX", "registrationDimensionY", "registrationDimensionZ"];
     const invalid = requiredNumbers.map((id) => $(id)).filter((field) => !field?.disabled).find((field) => !field?.checkValidity() || !Number.isFinite(Number(field.value)) || Number(field.value) <= 0);
     if (missing) {
@@ -1455,6 +1470,11 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       return;
     }
     if (invalid) { invalid.reportValidity(); return; }
+    if (!["sim", "nao"].includes(moldReadyValue)) {
+      showModalError("Informe se há forma pronta para a peça. A resposta define o prazo da preparação.");
+      $("registrationMoldReady")?.focus();
+      return;
+    }
     if (!Number.isInteger(Number($("registrationQuantity").value))) {
       showModalError("A quantidade precisa ser um número inteiro maior que zero.");
       $("registrationQuantity").focus();
@@ -1479,6 +1499,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         dimensionZcm: z,
         pieceObservations: formValue(form, "registrationPieceObservations"),
         itemObservations: formValue(form, "registrationItemObservations"),
+        moldReady: moldReadyValue === "sim",
         sequence: savedItems.length + 1,
       });
       renderRegistrationDeadline(response?.planning || {});
@@ -1490,6 +1511,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         kindLabel: typeLabels[kind],
         quantity: Number(formValue(form, "registrationQuantity")),
         dimensions: `${formatNumber(x, 3)} × ${formatNumber(y, 3)} × ${formatNumber(z, 3)} cm`,
+        moldLabel: moldReadyValue === "sim" ? "Forma pronta" : "Forma a preparar",
         planningLabel: response?.planning?.simulatedOnly
           ? "Orçamento · sem reserva; simule no Planejamento"
           : response?.planning?.waitingForPosition
@@ -1504,6 +1526,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         if (field) field.value = "";
       }
       $("registrationQuantity").value = "1";
+      if ($("registrationMoldReady")) $("registrationMoldReady").value = "";
       updateRegistrationMetrics({ preview: false });
       updateRegistrationPositionHint();
       updateRegistrationPieceName({ preview: false });
@@ -1636,7 +1659,10 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
           pieceTypeId: row.querySelector("[data-item-piece]").value,
           quantity: Number(row.querySelector("[data-item-quantity]").value),
           observations: row.querySelector("[data-item-observations]").value.trim(),
-        }));
+          moldReadyAnswer: row.querySelector("[data-item-mold-ready]")?.value || "",
+        })).map(({ moldReadyAnswer, ...item }) => ({ ...item, moldReady: moldReadyAnswer === "sim", moldReadyAnswer }));
+        if (items.some((item) => !["sim", "nao"].includes(item.moldReadyAnswer))) throw new Error("Informe se há forma pronta em cada item do pedido.");
+        for (const item of items) delete item.moldReadyAnswer;
         if (items.some((item) => !item.pieceTypeId || !Number.isInteger(item.quantity) || item.quantity < 1)) throw new Error("Confira o tipo e a quantidade de cada item do pedido.");
         if (new Set(items.map((item) => item.itemKey)).size !== items.length) throw new Error("Cada item do pedido precisa ter uma identificação única.");
         const engineeringProject = (state.data.engineeringProjects || []).find((project) => project.order_id === id);
@@ -1920,10 +1946,10 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
   function orderItemsPanel(order) {
     const rows = order.items.map((item) => {
       const volume = itemVolumeM3(item);
-      return `<tr><td><strong>${escapeHtml(pieceDisplayName(item))}</strong></td><td>${escapeHtml(pieceDimensionDetail(item) || "—")}</td><td>${Number(item.quantity)}</td><td>${volume == null ? "—" : `${formatNumber(volume, 3)} m³`}</td><td><div class="row-actions">${orderItemView3dButton(item)}</div></td></tr>`;
+      return `<tr><td><strong>${escapeHtml(pieceDisplayName(item))}</strong></td><td>${escapeHtml(pieceDimensionDetail(item) || "—")}</td><td>${Number(item.quantity)}</td><td>${escapeHtml(moldReadyLabel(item))}</td><td>${volume == null ? "—" : `${formatNumber(volume, 3)} m³`}</td><td><div class="row-actions">${orderItemView3dButton(item)}</div></td></tr>`;
     }).join("");
-    return `<div class="operations-list-head"><div><h3>Itens do pedido</h3><p>Peças, dimensões e quantidades pedidas.</p></div></div>
-      <div class="table-wrap"><table class="operations-table"><thead><tr><th>Peça</th><th>Dimensões</th><th>Quantidade</th><th>Volume</th><th>Ações</th></tr></thead><tbody>${rows || `<tr><td colspan="5" class="empty">Pedido sem itens cadastrados.</td></tr>`}</tbody></table></div>`;
+    return `<div class="operations-list-head"><div><h3>Itens do pedido</h3><p>Peças, dimensões, quantidades e situação da forma.</p></div></div>
+      <div class="table-wrap"><table class="operations-table"><thead><tr><th>Peça</th><th>Dimensões</th><th>Quantidade</th><th>Forma</th><th>Volume</th><th>Ações</th></tr></thead><tbody>${rows || `<tr><td colspan="6" class="empty">Pedido sem itens cadastrados.</td></tr>`}</tbody></table></div>`;
   }
 
   function orderProductionPanel(order) {
