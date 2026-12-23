@@ -144,6 +144,18 @@ async function checkEnvironment(env) {
   assert.equal(data.productionUnits.filter((unit) => unit.order_id === sampleOrder.id).length, 6);
   pass("simulação de 6 unidades, confirmação gravada e repetição da mesma chave devolvida como recibo.");
 
+  // 4b. A etiqueta nasce na aprovação e já pode ser impressa antes da produção.
+  const approvedLabels = data.productionLabels.filter((label) => label.order_id === sampleOrder.id);
+  assert.equal(approvedLabels.length, 6);
+  assert.ok(approvedLabels.every((label) => label.unit_status === "planned" && label.version_number === 1));
+  const earlyPrint = await operations("record_production_label_prints", {
+    idempotencyKey: randomUUID(),
+    printedBy: "Operador de teste",
+    labels: [{ productionOrderId: approvedLabels[0].production_order_id, versionNumber: approvedLabels[0].version_number }],
+  });
+  assert.ok(earlyPrint.printRequest);
+  pass("pedido aprovado com 6 etiquetas na versão 1; impressão registrada antes de a produção começar.");
+
   // Concluir uma etapa fora de ordem é recusado pelo banco (23514 → HTTP 422 com a mensagem da regra).
   const outOfOrder = data.productionUnits.find((unit) => unit.order_id === sampleOrder.id)
     .steps.find((step) => step.step_kind === "acabamento");
@@ -175,8 +187,9 @@ async function checkEnvironment(env) {
   const units = data.productionUnits.filter((unit) => unit.order_id === sampleOrder.id);
   assert.ok(units.every((unit) => unit.status === "pronta"));
   const labels = data.productionLabels.filter((label) => label.order_id === sampleOrder.id);
-  assert.equal(labels.length, 6);
-  pass(`produção concluída etapa a etapa (${units.flatMap((unit) => unit.steps).length} etapas); pedido Concluído com 6 etiquetas.`);
+  assert.deepEqual(labels.map((label) => label.production_order_id).sort(),
+    approvedLabels.map((label) => label.production_order_id).sort());
+  pass(`produção concluída etapa a etapa (${units.flatMap((unit) => unit.steps).length} etapas); pedido Concluído com as mesmas 6 etiquetas da aprovação.`);
 
   // 6. Etiquetas: registro de impressão idempotente.
   const printInput = {
@@ -203,10 +216,16 @@ async function checkEnvironment(env) {
   });
   data = await bootstrap();
   assert.notEqual(data.orders.find((order) => order.id === sampleOrder.id).status, "concluido");
-  assert.equal(data.productionLabels.filter((label) => label.order_id === sampleOrder.id).length, 0);
+  const reopenedLabels = data.productionLabels.filter((label) => label.order_id === sampleOrder.id);
+  assert.equal(reopenedLabels.length, 6);
+  await operations("record_production_label_prints", {
+    idempotencyKey: randomUUID(),
+    printedBy: "Operador de teste",
+    labels: [{ productionOrderId: reopenedLabels[0].production_order_id, versionNumber: reopenedLabels[0].version_number }],
+  });
   data = await completeOrder(sampleOrder.id);
   assert.equal(data.productionLabels.filter((label) => label.order_id === sampleOrder.id).length, 6);
-  pass("etapa reaberta com responsável e motivo; pedido reaberto sem etiquetas e concluído de novo.");
+  pass("etapa reaberta com responsável e motivo; as 6 etiquetas continuam impressas com o pedido reaberto, que é concluído de novo.");
 
   // 7b. Forma pronta: 1 dia útil de preparação; sem forma, 5 dias úteis.
   const moldHeader = await operations("create_order_header", { clientName: "Cliente da forma pronta", startDate: today });
@@ -237,6 +256,28 @@ async function checkEnvironment(env) {
   });
   assert.deepEqual(preparationDays, [1, 5]);
   pass("forma pronta prepara em 1 dia útil e forma nova em 5 dias úteis, no mesmo pedido.");
+
+  // 7c. Feriado depois do início da produção: as etapas pendentes são adiadas.
+  const localDay = (instant) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date(instant));
+  const moldSteps = () => data.productionUnits.filter((unit) => unit.order_id === moldOrderId).flatMap((unit) => unit.steps);
+  const readyItem = moldItems.find((item) => item.mold_ready);
+  const readyPreparation = data.productionUnits.filter((unit) => unit.order_item_id === readyItem.id)
+    .flatMap((unit) => unit.steps).find((step) => step.step_kind === "preparacao");
+  await operations("complete_production_step", { stepId: readyPreparation.id });
+  data = await bootstrap();
+  const startedCasting = moldSteps().find((step) => step.step_kind === "concretagem" && step.status === "in_progress");
+  assert.ok(startedCasting, "a concretagem da forma pronta começou");
+  const blockedDay = localDay(startedCasting.planned_start_at);
+  const holidayAfterStart = await calendar("save_activity", { name: "Feriado com obra iniciada", kind: "feriado", startDate: blockedDay, endDate: blockedDay });
+  assert.equal(holidayAfterStart.days.find((day) => day.date === blockedDay)?.is_working, false);
+  assert.ok(holidayAfterStart.planning.shiftedUnitCount >= 2, "as peças da concretagem iniciada foram adiadas");
+  noPlanningFailure("feriado com obra iniciada", holidayAfterStart.planning);
+  data = await bootstrap();
+  assert.ok(!moldSteps().some((step) => ["concretagem", "acabamento"].includes(step.step_kind) && localDay(step.planned_start_at) === blockedDay),
+    "nenhuma concretagem ou acabamento ficou no feriado");
+  assert.ok(moldSteps().some((step) => step.step_kind === "concretagem" && step.status === "in_progress"), "a concretagem continua em andamento");
+  await calendar("delete_activity", { id: holidayAfterStart.saved.id });
+  pass("feriado com produção iniciada é gravado e adia a concretagem e as etapas seguintes; a remoção não antecipa nada.");
 
   // 8. Segundo pedido sem obra: retirada de unidade, ajuste de prazo e exclusão.
   const header = await operations("create_order_header", { clientName: "Cliente avulso de teste", startDate: today });

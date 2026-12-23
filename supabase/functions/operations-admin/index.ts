@@ -26,6 +26,7 @@ const POSITION_STATUSES = new Set(["disponivel", "em_preparacao", "em_producao",
 const PREPARATION_STATUSES = new Set(["planejada", "em_andamento", "aguardando_aprovacao", "aprovada", "reprovada", "cancelada"]);
 const ALLOCATION_STATUSES = new Set(["planned", "in_progress", "done", "cancelled"]);
 const DELETE_KINDS = new Set(["order", "piece_type", "mold"]);
+const LABEL_ORDER_STATUSES = new Set(["aprovado", "em_producao", "atrasado", "concluido", "entregue"]);
 
 // Edições conservam o número original; somente cadastros novos consomem sequência.
 async function stableRegistrationCode(db: any, organizationId: string, table: "works" | "piece_types", id: string | null) {
@@ -214,7 +215,8 @@ async function readOperationsData(db: any, organizationId: string) {
     ? buildMoldCombinations(catalogResult.data || [])
     : combinationsResult.data || [];
 
-  const completedOrderIds = new Set<string>((ordersResult.data || []).filter((order: any) => ["concluido", "entregue"].includes(order.status)).map((order: any) => order.id));
+  // A etiqueta existe desde a aprovação (migration 028).
+  const labelOrderIds = new Set<string>((ordersResult.data || []).filter((order: any) => LABEL_ORDER_STATUSES.has(order.status)).map((order: any) => order.id));
   const orderIds = (ordersResult.data || []).map((order: any) => order.id);
   const itemsResult = await readPagedRows(() => readByIdChunks(orderIds, (ids: string[]) => db.from("order_items")
     .select("id, order_id, piece_type_id, quantity, production_minutes_snapshot, sequence, observations, mold_ready")
@@ -236,8 +238,8 @@ async function readOperationsData(db: any, organizationId: string) {
       .eq("organization_id", organizationId).order("constant_key")),
     readPagedResult(() => db.from("production_orders").select("id, order_id, order_item_id, unit_sequence, status, preparation_group_key")
       .eq("organization_id", organizationId).order("id")),
-    readPagedRows(() => readByIdChunks([...completedOrderIds], (ids: string[]) => db.from("production_labels").select("production_order_id, order_id, label_code, order_number, piece_code, piece_name, client_name, observations, version_number, generated_at")
-      .eq("organization_id", organizationId).in("order_id", ids).order("generated_at", { ascending: false }).order("production_order_id"))),
+    readPagedRows(() => readByIdChunks([...labelOrderIds], (ids: string[]) => db.from("production_labels").select("production_order_id, order_id, order_item_id, unit_sequence, label_code, order_number, piece_code, piece_name, client_name, observations, version_number, generated_at")
+      .eq("organization_id", organizationId).in("order_id", ids).is("voided_at", null).order("generated_at", { ascending: false }).order("production_order_id"))),
   ]);
   const fabio2Results = [projectsResult, sectionsResult, sectionItemsResult, stepsResult, constantsResult, productionOrdersResult];
   const fabio2Available = fabio2Results.every((result) => !result.error);
@@ -279,7 +281,10 @@ async function readOperationsData(db: any, organizationId: string) {
     itemsByOrder.set(item.order_id, list);
   }
   const orderItemById = new Map((itemsResult.data || []).map((item: any) => [item.id, item]));
-  const productionUnitById = new Map((productionOrdersResult.data || []).map((unit: any) => [unit.id, unit]));
+  // No máximo uma unidade ativa por posição: o índice único do banco só ignora as canceladas.
+  const liveUnitByPosition = new Map((productionOrdersResult.data || [])
+    .filter((unit: any) => !["cancelled", "scrapped"].includes(unit.status))
+    .map((unit: any) => [`${unit.order_item_id}:${unit.unit_sequence}`, unit]));
   const productionStepsByUnit = new Map<string, any[]>();
   for (const step of stepsResult.data || []) {
     const list = productionStepsByUnit.get(step.production_order_id) || [];
@@ -372,17 +377,20 @@ async function readOperationsData(db: any, organizationId: string) {
         piece_dimensions: piece ? formatPieceDetails(piece) : "",
         steps: (productionStepsByUnit.get(unit.id) || []).sort((a, b) => a.sequence - b.sequence) };
     }) : [],
-    // O histórico permanece no banco; pedidos reabertos não oferecem etiquetas.
+    // A etiqueta acompanha a posição da peça (item e número), não a linha da
+    // unidade, que o replanejamento recria. Peça retirada tem a etiqueta
+    // anulada; peça sem unidade programada (falta de capacidade) fica fora da
+    // lista até voltar ao plano. Versões e impressões ficam no banco.
     productionLabels: (labelsResult.data || []).filter((label: any) =>
-      completedOrderIds.has(label.order_id) &&
-      productionUnitById.get(label.production_order_id)?.status === "pronta"
+      labelOrderIds.has(label.order_id) &&
+      liveUnitByPosition.get(`${label.order_item_id}:${label.unit_sequence}`)?.order_id === label.order_id
     ).map((label: any) => {
-      const unit: any = productionUnitById.get(label.production_order_id);
-      const item: any = orderItemById.get(unit?.order_item_id);
+      const unit: any = liveUnitByPosition.get(`${label.order_item_id}:${label.unit_sequence}`);
+      const item: any = orderItemById.get(label.order_item_id);
       const piece: any = pieceById.get(item?.piece_type_id);
       return {
         ...label,
-        unit_sequence: unit?.unit_sequence || null,
+        unit_status: unit.status,
         piece_kind: piece?.piece_kind || null,
         piece_section: piece ? formatPieceSection(piece) : "",
         piece_name: piece ? formatPieceName(piece) : label.piece_name || "Peça",

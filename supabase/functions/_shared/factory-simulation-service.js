@@ -80,7 +80,50 @@ async function fixedReservations({ db, organizationId, today }) {
   return { units, withdrawn: [...withdrawnByUnit.values()] };
 }
 
-export async function simulateProductionOrders({ db, organizationId, input = {}, now = new Date() }) {
+/**
+ * Pedidos da fila com produção iniciada: unidade, etapa, posição ou programação
+ * em andamento, ou o próprio pedido já em produção. Eles não são replanejados.
+ */
+export async function readStartedOrderIds({ db, organizationId, candidateOrders }) {
+  const candidateIds = candidateOrders.map((order) => order.id);
+  const [unitsResult, startedSchedulesResult] = candidateIds.length ? await Promise.all([
+    db.from("production_orders").select("id, order_id, status").eq("organization_id", organizationId)
+      .in("order_id", candidateIds).limit(10000),
+    db.from("production_schedules").select("order_id").eq("organization_id", organizationId)
+      .in("order_id", candidateIds).in("status", ["in_progress", "done"]).limit(10000),
+  ]) : [{ data: [], error: null }, { data: [], error: null }];
+  const productionUnits = checked(unitsResult, "Não foi possível verificar produção iniciada");
+  const unitIds = productionUnits.map((unit) => unit.id);
+  const [startedStepsResult, startedAllocationsResult] = unitIds.length ? await Promise.all([
+    db.from("production_order_steps").select("production_order_id").eq("organization_id", organizationId)
+      .in("production_order_id", unitIds).in("status", ["in_progress", "done"]).limit(10000),
+    db.from("allocations").select("production_order_id").eq("organization_id", organizationId)
+      .in("production_order_id", unitIds).in("status", ["in_progress", "done"]).limit(10000),
+  ]) : [{ data: [], error: null }, { data: [], error: null }];
+  const startedUnitIds = new Set([
+    ...productionUnits.filter((unit) => ["in_progress", "done", "pronta", "scrapped"].includes(unit.status)).map((unit) => unit.id),
+    ...checked(startedStepsResult, "Não foi possível verificar etapas iniciadas").map((step) => step.production_order_id),
+    ...checked(startedAllocationsResult, "Não foi possível verificar posições ocupadas").map((allocation) => allocation.production_order_id),
+  ]);
+  return [...new Set([
+    ...productionUnits.filter((unit) => startedUnitIds.has(unit.id)).map((unit) => unit.order_id),
+    ...checked(startedSchedulesResult, "Não foi possível verificar produção iniciada").map((schedule) => schedule.order_id),
+    ...candidateOrders.filter((order) => order.status === "em_producao").map((order) => order.id),
+  ])];
+}
+
+/**
+ * overrides.exceptions troca as exceções lidas do banco (atividade ainda não gravada);
+ * overrides.reservedUnits troca a reserva lida do banco das unidades informadas
+ * ({ id, castDate, productionMinutes }), inclusive as que estavam com data passada
+ * e foram adiadas para dias futuros; overrides.extraLoads ({ date, minutes })
+ * reserva carga que existe na programação gravada sem unidade correspondente;
+ * overrides.calendarDays troca os dias calculados pelos informados (por data),
+ * como os dias gravados fora da atividade; overrides.fixedOrderIds lista pedidos
+ * fora da fila com produção iniciada, cujas unidades planejadas continuam no
+ * banco e por isso também reservam o dia.
+ */
+export async function simulateProductionOrders({ db, organizationId, input = {}, now = new Date(), overrides = {} }) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new FactorySimulationError("Envie um objeto JSON com os pedidos a simular.", 400);
   }
@@ -123,31 +166,7 @@ export async function simulateProductionOrders({ db, organizationId, input = {},
   if (!candidateOrders.length && input.allowEmpty !== true) throw new FactorySimulationError("Não há pedidos para simular.");
   if (candidateOrders.length > 30) throw new FactorySimulationError("A fila contém mais de 30 pedidos; reduza o cenário.", 422);
 
-  const candidateIds = candidateOrders.map((order) => order.id);
-  const [unitsResult, startedSchedulesResult] = candidateIds.length ? await Promise.all([
-    db.from("production_orders").select("id, order_id, status").eq("organization_id", organizationId)
-      .in("order_id", candidateIds).limit(10000),
-    db.from("production_schedules").select("order_id").eq("organization_id", organizationId)
-      .in("order_id", candidateIds).in("status", ["in_progress", "done"]).limit(10000),
-  ]) : [{ data: [], error: null }, { data: [], error: null }];
-  const productionUnits = checked(unitsResult, "Não foi possível verificar produção iniciada");
-  const unitIds = productionUnits.map((unit) => unit.id);
-  const [startedStepsResult, startedAllocationsResult] = unitIds.length ? await Promise.all([
-    db.from("production_order_steps").select("production_order_id").eq("organization_id", organizationId)
-      .in("production_order_id", unitIds).in("status", ["in_progress", "done"]).limit(10000),
-    db.from("allocations").select("production_order_id").eq("organization_id", organizationId)
-      .in("production_order_id", unitIds).in("status", ["in_progress", "done"]).limit(10000),
-  ]) : [{ data: [], error: null }, { data: [], error: null }];
-  const startedUnitIds = new Set([
-    ...productionUnits.filter((unit) => ["in_progress", "done", "pronta", "scrapped"].includes(unit.status)).map((unit) => unit.id),
-    ...checked(startedStepsResult, "Não foi possível verificar etapas iniciadas").map((step) => step.production_order_id),
-    ...checked(startedAllocationsResult, "Não foi possível verificar posições ocupadas").map((allocation) => allocation.production_order_id),
-  ]);
-  const startedOrderIds = [...new Set([
-    ...productionUnits.filter((unit) => startedUnitIds.has(unit.id)).map((unit) => unit.order_id),
-    ...checked(startedSchedulesResult, "Não foi possível verificar produção iniciada").map((schedule) => schedule.order_id),
-    ...candidateOrders.filter((order) => order.status === "em_producao").map((order) => order.id),
-  ])];
+  const startedOrderIds = await readStartedOrderIds({ db, organizationId, candidateOrders });
   if (requestedIds.some((id) => startedOrderIds.includes(id))) {
     throw new FactorySimulationError("Pedido com produção iniciada não pode ser reprogramado neste cenário.", 409);
   }
@@ -182,7 +201,9 @@ export async function simulateProductionOrders({ db, organizationId, input = {},
   ]);
   const parameterVersions = checked(parameterVersionsResult, "Não foi possível ler as versões de Engenharia")
     .map(engineeringVersionFromRow);
-  const currentParameterVersionRow = checked(currentParameterVersionResult, "Não foi possível ler a versão atual de Engenharia");
+  checked(currentParameterVersionResult, "Não foi possível ler a versão atual de Engenharia");
+  // maybeSingle devolve null sem versão; checked() o trocaria por [].
+  const currentParameterVersionRow = currentParameterVersionResult.data;
   if (!currentParameterVersionRow) {
     throw new FactorySimulationError("Os parâmetros de Engenharia ainda não foram inicializados.", 409);
   }
@@ -209,10 +230,16 @@ export async function simulateProductionOrders({ db, organizationId, input = {},
       .eq("organization_id", organizationId).in("order_id", orderIds)
       .order("sequence", { ascending: true }).limit(10000)
       : Promise.resolve({ data: [], error: null }),
-    db.from("calendar_exceptions")
-      .select("id, name, kind, start_date, end_date, is_working, capacity_minutes, priority, is_active, updated_at")
-      .eq("organization_id", organizationId).eq("is_active", true)
-      .lte("start_date", endDate).gte("end_date", startDate),
+    Array.isArray(overrides.exceptions)
+      ? Promise.resolve({
+        data: overrides.exceptions.filter((exception) => exception.is_active !== false
+          && exception.start_date <= endDate && exception.end_date >= startDate),
+        error: null,
+      })
+      : db.from("calendar_exceptions")
+        .select("id, name, kind, start_date, end_date, is_working, capacity_minutes, priority, is_active, updated_at")
+        .eq("organization_id", organizationId).eq("is_active", true)
+        .lte("start_date", endDate).gte("end_date", startDate),
     orderIds.length ? db.from("delay_adjustments")
       .select("order_id, reason, occurred_on, impact_days")
       .eq("organization_id", organizationId).in("order_id", orderIds)
@@ -262,13 +289,30 @@ export async function simulateProductionOrders({ db, organizationId, input = {},
     });
     adjustmentsByOrder.set(adjustment.order_id, list);
   }
-  const calendarDays = buildCalendarDays({ startDate, endDate, settings, rules, exceptions });
+  const computedDays = buildCalendarDays({ startDate, endDate, settings, rules, exceptions });
+  const givenDays = Array.isArray(overrides.calendarDays)
+    ? new Map(overrides.calendarDays.map((day) => [day.date, day]))
+    : null;
+  const calendarDays = givenDays ? computedDays.map((day) => givenDays.get(day.date) || day) : computedDays;
+  const reservedOverride = Array.isArray(overrides.reservedUnits) ? overrides.reservedUnits : [];
+  const overriddenUnitIds = new Set(reservedOverride.map((unit) => unit.id));
+  const extraLoads = Array.isArray(overrides.extraLoads) ? overrides.extraLoads : [];
+  const fixedOrderIds = new Set([
+    ...startedOrderIds,
+    ...(Array.isArray(overrides.fixedOrderIds) ? overrides.fixedOrderIds : []),
+  ]);
   const scenario = simulateProject({
     calendarDays,
     existingReservations: [
-      ...reservations.units.filter((unit) => startedOrderIds.includes(unit.order_id) || unit.status !== "planned")
+      ...reservations.units.filter((unit) => !overriddenUnitIds.has(unit.id))
+        .filter((unit) => fixedOrderIds.has(unit.order_id) || unit.status !== "planned")
         .map((unit) => ({ scheduledDate: unit.planned_cast_date, productionMinutesSnapshot: unit.production_minutes_snapshot, status: "done" })),
-      ...reservations.withdrawn.filter((event) => !reservations.units.some((unit) => unit.id === event.source_unit_id))
+      ...reservedOverride.filter((unit) => unit.castDate >= today)
+        .map((unit) => ({ scheduledDate: unit.castDate, productionMinutesSnapshot: unit.productionMinutes, status: "done" })),
+      ...extraLoads.filter((load) => load.date >= today && Number(load.minutes) > 0)
+        .map((load) => ({ scheduledDate: load.date, productionMinutesSnapshot: Number(load.minutes), status: "done" })),
+      ...reservations.withdrawn.filter((event) => !overriddenUnitIds.has(event.source_unit_id)
+        && !reservations.units.some((unit) => unit.id === event.source_unit_id))
         .map((event) => ({ scheduledDate: event.scheduled_date, productionMinutesSnapshot: event.production_minutes_snapshot, status: "done" })),
     ],
     earliestSchedulingDate: today,

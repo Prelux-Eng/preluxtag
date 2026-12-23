@@ -1,11 +1,11 @@
 import { readCalendar } from "../_shared/calendar-read.js";
+import { applyCalendarActivity } from "../_shared/calendar-activity-service.js";
 import { dateInTimeZone } from "../_shared/production-phases.js";
 /*
  * Endpoint de leitura e manutenção do calendário e das suas configurações.
  * Recebe ações da tela de Planejamento e devolve períodos já preparados para
  * renderização no navegador.
  */
-import { buildCalendarDays } from "../_shared/calendar.js";
 import { planningOrdersWithItems, readAllPages, readByIdChunks, readCalendarProductionUnits, unitCureDates } from "../_shared/calendar-production.js";
 import { getServerConfig } from "../_shared/env.js";
 import { ensurePost, handleError, json, readJson } from "../_shared/http.js";
@@ -14,7 +14,6 @@ import { summarizePlanningPeriods } from "../_shared/planning-periods.js";
 import { formatPieceDetails, formatPieceName } from "../_shared/piece-naming.js";
 import { createAdminClient } from "../_shared/supabaseClient.js";
 
-const BATCH_SIZE = 500;
 const KINDS = new Set([
   "feriado",
   "dia_extra",
@@ -61,26 +60,6 @@ function rangeFromPayload(payload: Record<string, unknown>, fallbackStart = toda
   return { startDate, endDate };
 }
 
-async function regenerate(db: ReturnType<typeof createAdminClient>, organizationId: string, startDate: string, endDate: string) {
-  const [{ data: settings, error: settingsError }, { data: rules, error: rulesError }, { data: exceptions, error: exceptionsError }] = await Promise.all([
-    db.from("calendar_settings").select("default_capacity_minutes, planning_horizon_days").eq("organization_id", organizationId).maybeSingle(),
-    db.from("calendar_working_rules").select("weekday, is_working, capacity_minutes").eq("organization_id", organizationId),
-    db.from("calendar_exceptions").select("id, name, kind, start_date, end_date, is_working, capacity_minutes, priority, notes, is_active, updated_at").eq("organization_id", organizationId).eq("is_active", true).lte("start_date", endDate).gte("end_date", startDate),
-  ]);
-  if (settingsError) throw settingsError;
-  if (rulesError) throw rulesError;
-  if (exceptionsError) throw exceptionsError;
-
-  const days = buildCalendarDays({ startDate, endDate, settings: settings || {}, rules: rules || [], exceptions: exceptions || [] });
-  const records = days.map((day) => ({ organization_id: organizationId, ...day, generated_at: new Date().toISOString() }));
-  for (const batch of chunks(records, BATCH_SIZE)) {
-    const { error } = await db.from("calendar_days").upsert(batch, { onConflict: "organization_id,date" });
-    if (error) throw error;
-  }
-  return records.length;
-}
-
-
 function validateActivity(payload: Record<string, unknown>) {
   const name = String(payload.name || "").trim();
   if (!name) throw badRequest("Informe o nome da atividade.");
@@ -104,20 +83,14 @@ function validateActivity(payload: Record<string, unknown>) {
   };
 }
 
+// A atividade, o adiamento da produção iniciada e o replanejamento da fila
+// são gravados juntos; se algo não couber no calendário novo, nada muda.
 async function saveActivity(db: ReturnType<typeof createAdminClient>, organizationId: string, payload: Record<string, unknown>, manualDay = false) {
   const activity = validateActivity({ ...payload, ...(manualDay ? { kind: "personalizada", priority: 100 } : {}) });
   const id = String(payload.id || "").trim();
-  let query;
-  if (id) {
-    query = db.from("calendar_exceptions").update({ ...activity, updated_at: new Date().toISOString(), is_active: true }).eq("id", id).eq("organization_id", organizationId).select("id, name, kind, start_date, end_date, is_working, capacity_minutes, priority, notes, is_active, created_at, updated_at").single();
-  } else {
-    query = db.from("calendar_exceptions").insert({ organization_id: organizationId, ...activity }).select("id, name, kind, start_date, end_date, is_working, capacity_minutes, priority, notes, is_active, created_at, updated_at").single();
-  }
-  const { data, error } = await query;
-  if (error) throw error;
+  const result = await applyCalendarActivity({ db, organizationId, mode: "save", activityId: id || null, record: activity });
   const range = rangeFromPayload(payload, activity.start_date);
-  await regenerate(db, organizationId, range.startDate, range.endDate);
-  return { saved: data, range, ...(await readCalendar(db, organizationId, range.startDate, range.endDate)) };
+  return { ...result, range, ...(await readCalendar(db, organizationId, range.startDate, range.endDate)) };
 }
 
 async function deleteActivity(db: ReturnType<typeof createAdminClient>, organizationId: string, payload: Record<string, unknown>) {
@@ -126,12 +99,10 @@ async function deleteActivity(db: ReturnType<typeof createAdminClient>, organiza
   const { data: current, error: readError } = await db.from("calendar_exceptions").select("id, start_date, end_date").eq("id", id).eq("organization_id", organizationId).maybeSingle();
   if (readError) throw readError;
   if (!current) throw Object.assign(new Error("Atividade não encontrada."), { status: 404 });
-  const { error } = await db.from("calendar_exceptions").update({ is_active: false, updated_at: new Date().toISOString() }).eq("id", id).eq("organization_id", organizationId);
-  if (error) throw error;
+  const { planning } = await applyCalendarActivity({ db, organizationId, mode: "delete", activityId: id });
   const range = rangeFromPayload(payload, current.start_date);
   if (!payload.endDate) range.endDate = current.end_date;
-  await regenerate(db, organizationId, range.startDate, range.endDate);
-  return { deletedId: id, range, ...(await readCalendar(db, organizationId, range.startDate, range.endDate)) };
+  return { deletedId: id, planning, range, ...(await readCalendar(db, organizationId, range.startDate, range.endDate)) };
 }
 
 async function readPlanningData(db: ReturnType<typeof createAdminClient>, organizationId: string, startDate: string, endDate: string) {

@@ -132,13 +132,31 @@ test("orçamento só entra quando selecionado na simulação e fica identificado
 
 test("pedido sem programação aparece como pendente e texto de usuário é escapado", () => {
   const report = buildPlanningPrintReport({ orders: [{
-    id: "pendente", status: "aprovado", order_number: "PED <script>",
+    id: "pendente", status: "aprovado", order_number: "1234567890", client_name: "Cliente <script>",
     start_date: "2026-02-01", requested_due_date: "2026-02-20",
   }] });
   assert.equal(report.months.length, 0);
   assert.equal(report.pending.length, 1);
   const html = renderPlanningPrintReport(report);
-  assert.match(html, /PED &lt;script&gt;/);
-  assert.doesNotMatch(html, /PED <script>/);
+  assert.match(html, /Cliente &lt;script&gt;/);
+  assert.doesNotMatch(html, /Cliente <script>/);
   assert.match(html, /Início pendente/);
+});
+
+test("calendário impresso mostra cliente e obra no lugar do número do pedido", () => {
+  const report = buildPlanningPrintReport({
+    orders: [
+      { id: "A", status: "aprovado", order_number: "4389981059", client_name: "Construtora Alfa", work_name: "Galpão Norte" },
+      { id: "B", status: "aprovado", order_number: "1111111111" },
+    ],
+    productionPeriods: [
+      { order_id: "A", planned_start_date: "2026-12-24", forecast_end_date: "2026-12-28", complete: true },
+      { order_id: "B", planned_start_date: "2026-12-24", forecast_end_date: "2026-12-24", complete: true },
+    ],
+  });
+  assert.deepEqual(report.entries.map((entry) => entry.label), ["Cliente não informado", "Construtora Alfa · Galpão Norte"]);
+  const html = renderPlanningPrintReport(report);
+  assert.match(html, /<span class="planning-print-order-name">Construtora Alfa · Galpão Norte<\/span><small class="planning-print-marker">início<\/small>/);
+  assert.match(html, /<strong>Construtora Alfa · Galpão Norte<\/strong>/);
+  assert.doesNotMatch(html, /4389981059|1111111111/);
 });
