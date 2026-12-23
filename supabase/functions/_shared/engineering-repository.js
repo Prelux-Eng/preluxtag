@@ -7,7 +7,7 @@ export const engineeringRepository = Object.freeze({
   getCurrentParameters(db, organizationId) {
     return db
       .from("engineering_parameter_versions")
-      .select("id, organization_id, version_number, preparation_workdays, casting_workdays, curing_calendar_days, finishing_workdays, max_castings_per_workday, maximum_order_calendar_days, casting_start_time, concrete_density_kg_m3, created_at")
+      .select("id, organization_id, version_number, preparation_workdays, ready_mold_preparation_workdays, casting_workdays, curing_calendar_days, finishing_workdays, max_castings_per_workday, maximum_order_calendar_days, casting_start_time, concrete_density_kg_m3, created_at")
       .eq("organization_id", organizationId)
       .order("version_number", { ascending: false })
       .limit(1)

@@ -12,6 +12,7 @@ import { validateEngineeringParameters } from "./engineering-domain.js";
 
 const DEFAULT_ENGINEERING_PARAMETERS = Object.freeze({
   preparationWorkdays: 5,
+  readyMoldPreparationWorkdays: 1,
   castingWorkdays: 1,
   curingCalendarDays: 2,
   finishingWorkdays: 1,
@@ -23,6 +24,7 @@ const DEFAULT_ENGINEERING_PARAMETERS = Object.freeze({
 
 export const FACTORY_RULES = Object.freeze({
   preparationWorkingDays: 5,
+  readyMoldPreparationWorkingDays: 1,
   castingWorkingDays: 1,
   curingCalendarDays: 2,
   finishingWorkingDays: 1,
@@ -159,6 +161,8 @@ function normalizedOrders(orders) {
         pieceTypeId: String(item.pieceTypeId ?? item.piece_type_id ?? ""),
         sequence,
         quantity,
+        // Sem resposta explícita, a forma precisa ser preparada (prazo maior).
+        moldReady: (item.moldReady ?? item.mold_ready) === true,
         curingDays,
         productionMinutesSnapshot,
         config,
@@ -196,15 +200,25 @@ function normalizedOrders(orders) {
   );
 }
 
-function candidateFor(item, startDate, calendar, parameters, productionMinutesByDate, preparation) {
+/**
+ * Forma pronta: 1 dia útil (parâmetro versionado). Sem forma: a preparação
+ * completa. No mesmo grupo de preparação vale o prazo mais longo.
+ */
+function preparationWorkdaysFor(items, parameters) {
+  return items.every((item) => item.moldReady)
+    ? parameters.readyMoldPreparationWorkdays
+    : parameters.preparationWorkdays;
+}
+
+function candidateFor(item, startDate, calendar, preparationWorkdays, productionMinutesByDate, preparation) {
   const workdays = calendar.working.filter((date) => date >= startDate);
-  const readyDate = preparation?.castDate ?? workdays[parameters.preparationWorkdays];
+  const readyDate = preparation?.castDate ?? workdays[preparationWorkdays];
   if (!readyDate) return null;
   const horizonEnd = addDays(startDate, FACTORY_RULES.planningHorizonDays - 1);
   const castDate = workdays.find((date) => date >= readyDate && date <= horizonEnd &&
     (productionMinutesByDate.get(date) || 0) + item.productionMinutesSnapshot <= calendar.capacityByDate.get(date));
   const preparationDates = preparation || !castDate ? []
-    : workdays.filter((date) => date < castDate).slice(-parameters.preparationWorkdays);
+    : workdays.filter((date) => date < castDate).slice(-preparationWorkdays);
   return castDate ? { castDate, preparationDates } : null;
 }
 
@@ -273,10 +287,14 @@ export function simulateProject({ calendarDays, orders, existingReservations = [
       group.push(item);
       itemGroups.set(item.config.key, group);
     }
+    const preparationDaysByGroup = new Map([...itemGroups].map(([key, groupItems]) =>
+      [key, preparationWorkdaysFor(groupItems, order.engineeringParameters)]));
     for (const item of [...itemGroups.values()].flat()) {
       totalRequested += item.quantity;
+      const preparationWorkdays = preparationDaysByGroup.get(item.config.key);
+      const moldReady = itemGroups.get(item.config.key).every((groupItem) => groupItem.moldReady);
       for (let sequence = 1; sequence <= item.quantity; sequence += 1) {
-        const candidate = candidateFor(item, schedulingStartDate, calendar, order.engineeringParameters,
+        const candidate = candidateFor(item, schedulingStartDate, calendar, preparationWorkdays,
           productionMinutesByDate, preparations.get(item.config.key));
         if (!candidate) {
           const canFitAnyWorkingDay = calendar.working.some((date) =>
@@ -317,9 +335,13 @@ export function simulateProject({ calendarDays, orders, existingReservations = [
           positionCode: null,
           preparationRequired: candidate.preparationDates.length > 0,
           preparationReason: candidate.preparationDates.length
-            ? "Primeira unidade deste tipo e seção no pedido: preparação compartilhada."
+            ? (moldReady
+              ? "Primeira unidade deste tipo e seção no pedido: forma pronta, preparação compartilhada."
+              : "Primeira unidade deste tipo e seção no pedido: preparação da forma compartilhada.")
             : "Preparação deste tipo e seção já prevista no pedido.",
           preparationGroupKey: item.config.key,
+          moldReady,
+          preparationWorkdays,
           moldCatalogCodes: [],
           preparationStartDate: candidate.preparationDates[0] ?? null,
           preparationEndDate: candidate.preparationDates.at(-1) ?? null,

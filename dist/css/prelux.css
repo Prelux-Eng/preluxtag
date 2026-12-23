@@ -730,7 +730,7 @@ main { min-width: 0; }
   border-radius: var(--radius);
   background: var(--surface-2);
 }
-.ops-item-row { display: grid; grid-template-columns: minmax(170px, 1.2fr) minmax(90px, .4fr) minmax(140px, 1fr) auto; gap: 8px; align-items: center; }
+.ops-item-row { display: grid; grid-template-columns: minmax(170px, 1.2fr) minmax(90px, .4fr) minmax(170px, .9fr) minmax(140px, 1fr) auto; gap: 8px; align-items: center; }
 .ops-item-row .input, .ops-item-row .select,
 .ops-project-item-row .input, .ops-project-item-row .select { min-height: 34px; padding: 6px 10px; font-size: var(--text-md); }
 .ops-item-remove {
@@ -1412,7 +1412,7 @@ main { min-width: 0; }
   .day-form .field.full, .activity-form-grid .field.full { grid-column: auto; }
   .ops-computed-metrics, .ops-checklist { grid-template-columns: 1fr; }
   .ops-item-row { grid-template-columns: minmax(0, 1fr) minmax(85px, .4fr) auto; }
-  .ops-item-row .ops-item-observations { grid-column: 1 / 3; }
+  .ops-item-row .ops-item-mold, .ops-item-row .ops-item-observations { grid-column: 1 / 3; }
   .ops-project-section-head, .operations-section-heading { align-items: stretch; flex-direction: column; }
   .ops-project-item-row { grid-template-columns: 1fr 90px auto; }
   .ops-registration-item { align-items: flex-start; flex-direction: column; }
