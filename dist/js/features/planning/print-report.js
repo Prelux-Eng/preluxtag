@@ -47,6 +47,13 @@ function monthKey(date) {
   return date.slice(0, 7);
 }
 
+/** Nome impresso do pedido: cliente e obra, no lugar do número. */
+function orderParty(order, scenario) {
+  const client = String(order.client_name || scenario?.clientName || "").trim() || "Cliente não informado";
+  const work = String(order.work_name || scenario?.workName || "").trim();
+  return { client, work, label: work ? `${client} · ${work}` : client };
+}
+
 function createMonth(key, entries) {
   const [year, month] = key.split("-").map(Number);
   const first = `${key}-01`;
@@ -112,12 +119,14 @@ export function buildPlanningPrintReport(input = {}) {
     return [{
       id,
       number: order.order_number || scenario?.orderNumber || "Pedido sem número",
+      ...orderParty(order, scenario),
       kind: isQuote ? "quote" : isStarted ? "started" : !scenario && period.startDate ? "confirmed" : "forecast",
       startDate: period.startDate,
       endDate: period.endDate,
     }];
   }).sort((left, right) =>
     (left.startDate || "9999-12-31").localeCompare(right.startDate || "9999-12-31")
+    || left.label.localeCompare(right.label, "pt-BR")
     || left.number.localeCompare(right.number, "pt-BR")
   ).map((entry, index) => ({ ...entry, color: index % colors + 1 }));
 
@@ -144,7 +153,8 @@ function renderDay(day) {
       : entry.startDate === day.date ? "início"
         : entry.endDate === day.date ? "fim" : "";
     return `<span class="planning-print-order color-${entry.color}${entry.kind === "quote" ? " quote" : ""}">`+
-      `${escapeHtml(entry.number)}${marker ? `<small class="planning-print-marker">${marker}</small>` : ""}</span>`;
+      `<span class="planning-print-order-name">${escapeHtml(entry.label)}</span>`+
+      `${marker ? `<small class="planning-print-marker">${marker}</small>` : ""}</span>`;
   }).join("");
   return `<div class="planning-print-day${day.inMonth ? "" : " outside"}">`+
     `<span class="planning-print-day-number">${Number(day.date.slice(-2))}</span><div class="planning-print-day-orders">${chips}</div></div>`;
@@ -155,10 +165,10 @@ function renderPeriod(entry) {
   const start = entry.startDate ? `Início da concretagem ${formatDate(entry.startDate)}` : "Início pendente";
   const end = entry.endDate ? `Conclusão prevista ${formatDate(entry.endDate)}` : "Conclusão aguardando programação";
   return `<div class="planning-print-period color-${entry.color}${entry.kind === "quote" ? " quote" : ""}">`+
-    `<strong>${escapeHtml(entry.number)}</strong><span>${start} · ${end}</span><small>${state}</small></div>`;
+    `<strong>${escapeHtml(entry.label)}</strong><span>${start} · ${end}</span><small>${state}</small></div>`;
 }
 
-/** HTML do PDF: somente calendário mensal e datas de cada pedido. */
+/** HTML do PDF: somente calendário mensal e datas de cada pedido, identificado por cliente e obra. */
 export function renderPlanningPrintReport(report, { generatedAt = "" } = {}) {
   const meta = generatedAt ? `<small>Gerado em ${escapeHtml(generatedAt)}</small>` : "";
   const reportMonths = report?.months || [];

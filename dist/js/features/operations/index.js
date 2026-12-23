@@ -1299,7 +1299,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       openModal("Desfazer conclusão", `${stepLabel(correction.step.step_kind)} · Pedido ${order?.order_number || ""} · ${owner.piece_name || "Peça"}`,
         `<p class="operations-help">${shared
           ? `A preparação voltará a ficar pendente. As concretagens iniciadas automaticamente voltarão à espera em ${correction.affectedUnitCount} peça(s) do grupo.`
-          : "A etapa voltará ao estado anterior à confirmação. Se a peça ou o pedido estiverem concluídos, serão reabertos."} As etiquetas ficam indisponíveis para nova impressão até o pedido ser concluído novamente. O histórico de impressões será preservado.</p>
+          : "A etapa voltará ao estado anterior à confirmação. Se a peça ou o pedido estiverem concluídos, serão reabertos."} As etiquetas continuam disponíveis, e o histórico de impressões será preservado.</p>
         <div class="ops-form-grid">${inputField("correctionResponsible", "Responsável", "", "text", { required: true })}
         <div class="field full"><label for="correctionReason">Motivo da correção</label><textarea class="input" id="correctionReason" name="correctionReason" required maxlength="1000" rows="3"></textarea></div></div>`,
         "reopen-production-step", correction.step);
@@ -1314,12 +1314,10 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       button.disabled = true;
       try {
         const response = await operationsRepository.completeProductionStep({ stepId: id });
-        toast(response?.production?.orderStatus === "concluido" ? "Pedido concluído. Etiquetas geradas." : response?.production?.unitStatus === "pronta" ? "Peça pronta." : "Etapa concluída.");
+        // As etiquetas já existem desde a aprovação; concluir não abre a tela delas.
+        toast(response?.production?.orderStatus === "concluido" ? "Pedido concluído." : response?.production?.unitStatus === "pronta" ? "Peça pronta." : "Etapa concluída.");
         await refreshData(true);
         window.dispatchEvent(new CustomEvent("prelux:operations:changed", { detail: { kind: "production", id } }));
-        if (response?.production?.orderStatus === "concluido") {
-          navigate("etiquetas", { detail: { orderId: response.production.orderId, data: state.data } });
-        }
       } catch (error) {
         button.disabled = false;
         showStatus(error.message || "Não foi possível concluir a etapa.", true);
@@ -1350,7 +1348,8 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
       const effect = orderItem.quantity === 1
         ? "Este é o último exemplar. O item também será retirado do pedido; seus dados e etapas ficarão na auditoria."
         : `A quantidade do item diminuirá de ${orderItem.quantity} para ${orderItem.quantity - 1}. As etapas já realizadas continuarão registradas para rastreabilidade.`;
-      const message = `Apagar ${piece} · unidade ${unit.unit_sequence} do pedido ${order.order_number || "sem número"}?\n\n${effect}`;
+      const labelEffect = "A etiqueta desta peça deixará de valer; as impressões feitas continuam no histórico.";
+      const message = `Apagar ${piece} · unidade ${unit.unit_sequence} do pedido ${order.order_number || "sem número"}?\n\n${effect} ${labelEffect}`;
       if (!confirm(message)) return;
       button.disabled = true;
       try {
@@ -1358,7 +1357,7 @@ export function initializeOperations({ operationsRepository, listPieceMoldOption
         await refreshData(true);
         window.dispatchEvent(new CustomEvent("prelux:operations:changed", { detail: { kind: "production", id, action: "withdraw" } }));
         toast(response?.planning?.warning || (response?.withdrawal?.orderStatus === "concluido"
-          ? "Unidade retirada. Pedido concluído e etiquetas geradas."
+          ? "Unidade retirada. Pedido concluído."
           : "Unidade retirada do pedido."));
       } catch (error) {
         button.disabled = false;

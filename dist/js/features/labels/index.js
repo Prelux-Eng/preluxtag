@@ -1,7 +1,7 @@
 /*
  * Emissor de etiquetas PRELUX.
  *
- * As etiquetas de pedidos concluídos vêm do Supabase. O editor avulso e seu
+ * As etiquetas dos pedidos aprovados vêm do Supabase. O editor avulso e seu
  * histórico local continuam disponíveis para uso fora desse fluxo.
  */
 import { escapeHtml } from "../../core/html.js";
@@ -92,7 +92,7 @@ const $ = (id) => document.getElementById(id);
         const order=escapeHtml(rows[0].order_number);
         return `<tr class="generated-order-row"><td colspan="4"><strong>${order}</strong> · ${rows.length} etiqueta${rows.length===1?'':'s'} <span class="row-actions"><button class="icon-btn" type="button" data-generated-action="zip-order" data-order-id="${escapeHtml(orderId)}">Baixar pedido (ZIP)</button><button class="icon-btn" type="button" data-generated-action="print-order" data-order-id="${escapeHtml(orderId)}">Imprimir pedido</button></span></td></tr>`+
           rows.map(label=>`<tr><td><strong>${order}</strong><span class="muted">Unidade ${Number(label.unit_sequence)||"—"} · versão ${Number(label.version_number)||1}</span></td><td><strong>${escapeHtml(formatProductionLabelId(label))}</strong><span class="muted">${escapeHtml(label.piece_name)}${label.piece_dimensions?` · ${escapeHtml(label.piece_dimensions)}`:""}</span></td><td>${escapeHtml(label.client_name)}</td><td><div class="row-actions"><button class="icon-btn" type="button" data-generated-action="preview" data-label-id="${escapeHtml(label.production_order_id)}">Prévia</button><button class="icon-btn" type="button" data-generated-action="png" data-label-id="${escapeHtml(label.production_order_id)}">PNG</button></div></td></tr>`).join('');
-      }).join(''):`<tr><td colspan="4" class="empty">${generatedOrderId?'Nenhuma etiqueta deste pedido.':'As etiquetas são geradas quando o pedido é concluído com todas as unidades prontas.'}</td></tr>`;
+      }).join(''):`<tr><td colspan="4" class="empty">${generatedOrderId?'Nenhuma etiqueta deste pedido.':'As etiquetas são geradas quando o pedido é aprovado no Planejamento.'}</td></tr>`;
     }
     function loadGeneratedLabel(label){
       activeGenerated=label;editingKey=null;fields.id.value=formatProductionLabelId(label);fields.quantity.value=1;

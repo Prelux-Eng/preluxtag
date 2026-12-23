@@ -39,7 +39,8 @@ async function savedConfirmation({ db, organizationId, idempotencyKey, requestFi
   return { ...data.response, replayed: true };
 }
 
-function persistencePayload(scenario) {
+/** Plano por pedido e dias do calendário que a confirmação precisa gravar. */
+export function persistencePayload(scenario) {
   const addDay = (date) => {
     const value = new Date(`${date}T00:00:00.000Z`);
     value.setUTCDate(value.getUTCDate() + 1);

@@ -82,7 +82,7 @@ flowchart LR
 2. `main.js` inicia navegação, etiquetas, planejamento e pedidos.
 3. A tela abre em PEDIDOS e carrega os dados pela Edge Function.
 4. O fluxo Pedido → Engenharia → Projeto → Produzir → Etiquetas é apresentado
-   dentro de PEDIDOS. A conclusão de todas as unidades gera as etiquetas no banco.
+   dentro de PEDIDOS. A aprovação do pedido gera as etiquetas no banco.
 5. As telas usam repositórios para chamar o cliente HTTP; não consultam tabelas
    diretamente pelo navegador.
 

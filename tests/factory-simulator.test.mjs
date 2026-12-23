@@ -242,5 +242,34 @@ test("API de simulação não grava e respeita concretagem de unidade retirada",
   assert.deepEqual(withRemovedCast.orders.map((entry) => [entry.orderId, entry.units[0].castDate]), [
     ["approved", "2026-01-13"], ["quoted", "2026-01-13"],
   ]);
+  // 027: a atividade ainda não gravada entra no calendário; a peça de pedido iniciado
+  // que estava atrasada e foi adiada reserva o dia novo; a carga gravada sem peça também.
+  const activityOverrides = {
+    exceptions: [{ id: "parada", name: "Parada", start_date: "2026-01-14", end_date: "2026-01-14", is_working: false, capacity_minutes: 0, priority: 20, is_active: true }],
+    reservedUnits: [{ id: "atrasada", castDate: "2026-01-13", productionMinutes: 480 }],
+    extraLoads: [{ date: "2026-01-15", minutes: 480 }],
+  };
+  const withActivity = await simulateProductionOrders({
+    db, organizationId: "org", input: { orderIds: ["quoted"] },
+    now: new Date("2026-01-05T12:00:00.000Z"),
+    overrides: activityOverrides,
+  });
+  assert.deepEqual(withActivity.orders.map((entry) => [entry.orderId, entry.units[0].castDate]), [
+    ["approved", "2026-01-16"], ["quoted", "2026-01-16"],
+  ]);
+  // O dia gravado fora da atividade vale no lugar do calculado pelas regras, e a
+  // peça planejada de pedido iniciado fora da fila continua ocupando o dia.
+  const storedDay = { date: "2026-01-16", is_working: false, capacity_minutes: 0, source: "manual", exception_id: null, note: null };
+  tables.production_orders.push({ id: "fora-1", organization_id: "org", order_id: "fora", planned_cast_date: "2026-01-19", production_minutes_snapshot: 480, status: "planned" });
+  const withStoredDay = (fixedOrderIds) => simulateProductionOrders({
+    db, organizationId: "org", input: { orderIds: ["quoted"] },
+    now: new Date("2026-01-05T12:00:00.000Z"),
+    overrides: { ...activityOverrides, calendarDays: [storedDay], fixedOrderIds },
+  });
+  const storedOnly = await withStoredDay([]);
+  assert.deepEqual(storedOnly.orders.map((entry) => entry.units[0].castDate), ["2026-01-19", "2026-01-19"]);
+  assert.equal(storedOnly.commitContext.calendarDays.find((day) => day.date === "2026-01-16").is_working, false);
+  const withOutsideOrder = await withStoredDay(["fora"]);
+  assert.deepEqual(withOutsideOrder.orders.map((entry) => entry.units[0].castDate), ["2026-01-20", "2026-01-20"]);
   assert.equal(writes, 0);
 });
